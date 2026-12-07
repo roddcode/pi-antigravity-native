@@ -3,6 +3,7 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
 import { DEFAULT_ACCOUNT, maskEmail } from "./accounts.ts";
 import { describeError } from "./errors.ts";
+import { fetchQuota, formatQuotaReport } from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
 import {
@@ -35,11 +36,12 @@ const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "check", label: "check [id]", description: "Start an account once and list its models (no quota)" },
 	{ value: "models", label: "models [id]", description: "List the models an account offers" },
 	{ value: "reset", label: "reset [id|all]", description: "Stop agy process(es) and forget pooled sessions" },
-	{ value: "doctor", label: "doctor [id]", description: "Handshake, compatibility and model report" },
+	{ value: "doctor", label: "doctor [id]", description: "Sanitized handshake, host, compatibility and model report" },
+	{ value: "quota", label: "quota [id]", description: "Show live Antigravity subscription quota (5h and weekly limits, 0 tokens)" },
 	{ value: "help", label: "help", description: "Show the command list" },
 ];
 
-const USAGE = `Usage: /agy-bridge [${COMMANDS.map((command) => command.label).join(" | ")}]`;
+const USAGE = `Usage: /agy-native [${COMMANDS.map((command) => command.label).join(" | ")}]`;
 
 export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void> {
 	// Nothing is started here: each account's `agy acp` process is created on first use, so loading this extension
@@ -51,15 +53,15 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 
-	pi.registerCommand("agy-bridge", {
-		description: "pi-agy-bridge: accounts & settings menu, status, doctor, account management (Antigravity via agy acp)",
+	pi.registerCommand("agy-native", {
+		description: "pi-antigravity-native: accounts & settings menu, status, quota, doctor (Antigravity via agy acp)",
 		getArgumentCompletions: (prefix) => completions(manager, prefix),
 		handler: async (args, ctx) => {
 			const say: Notify = (message, level) => ctx.ui.notify(message, level);
 			try {
 				await handle(manager, (args ?? "").trim(), ctx, say);
 			} catch (error) {
-				say(`pi-agy-bridge: ${describeError(error)}`, "error");
+				say(`pi-antigravity-native: ${describeError(error)}`, "error");
 			}
 		},
 	});
@@ -82,7 +84,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		manager.onNotice = toUi;
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
-		for (const warning of manager.warnings) notify(`pi-agy-bridge: ${warning}`, "warning");
+		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
 	});
 
 	// Every shutdown reason replaces this extension runtime. Recycle rather than permanently disposing the pool:
@@ -111,10 +113,10 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 	}
 	const sub = parts[0];
 	if (parts.length > 2) return null; // the account is the only argument that completes
-	if (!["login", "alias", "email", "enable", "disable", "remove", "check", "models", "reset", "doctor", "apikey", "use-agy-login"].includes(sub)) return null;
+	if (!["login", "alias", "email", "enable", "disable", "remove", "check", "models", "reset", "doctor", "quota", "apikey", "use-agy-login"].includes(sub)) return null;
 	const typed = parts[1] ?? "";
 	const ids = [
-		...(["check", "models", "reset", "doctor", "apikey", "use-agy-login"].includes(sub) ? [{ id: DEFAULT_ACCOUNT, note: "agy (default)" }] : []),
+		...(["check", "models", "reset", "doctor", "quota", "apikey", "use-agy-login"].includes(sub) ? [{ id: DEFAULT_ACCOUNT, note: "agy (default)" }] : []),
 		...(sub === "reset" ? [{ id: "all", note: "every account" }] : []),
 		...manager.accounts.map((account) => ({
 			id: account.id,
@@ -240,6 +242,17 @@ export async function handle(manager: AccountManager, args: string, ctx: Extensi
 			say(report.text, report.ok ? "info" : "error");
 			return;
 		}
+		case "quota": {
+			const id = first ? need() : DEFAULT_ACCOUNT;
+			const targetRuntime = manager.runtimeFor(id);
+			if (!targetRuntime) throw new Error(`account "${id}" is disabled or unavailable`);
+			const report = await fetchQuota({
+				command: targetRuntime.config.command,
+				geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
+			});
+			say(formatQuotaReport(report, id === DEFAULT_ACCOUNT ? "agy" : `agy-${targetRuntime.account?.alias ?? id}`), "info");
+			return;
+		}
 		case "help":
 			say(`${USAGE}\n${COMMANDS.map((command) => `  ${command.label.padEnd(20)} ${command.description}`).join("\n")}`, "info");
 			return;
@@ -252,3 +265,4 @@ export { AccountManager } from "./account-manager.ts";
 export { createAgyProvider } from "./provider.ts";
 export { AgyRuntime } from "./runtime.ts";
 export { makeStreamAgy } from "./stream.ts";
+export { fetchQuota, parseQuotaJson, buildQuotaHeaders, formatQuotaReport } from "./quota.ts";

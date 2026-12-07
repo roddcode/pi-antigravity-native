@@ -96,7 +96,7 @@ export function createAgyProvider(runtime: AgyRuntime) {
 				async login() {
 					throw new Error(
 						account
-							? `Antigravity manages its own login. Run /agy-bridge login ${account.id} (or /agy-bridge menu) to sign this account in.`
+							? `Antigravity manages its own login. Run /agy-native login ${account.id} (or /agy-native menu) to sign this account in.`
 							: "Antigravity manages its own login. Run `agy` in a terminal and sign in; this provider uses it automatically.",
 					);
 				},

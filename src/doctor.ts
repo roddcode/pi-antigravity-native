@@ -1,10 +1,12 @@
-// `/agy-bridge doctor` and `/agy-bridge status`: a plain-text report built only from the runtime's own state plus one
-// cached handshake. No model call, no quota.
+// `/agy-native doctor` and `/agy-native status`: a sanitized plain-text report built only from the runtime's own state
+// plus one cached handshake. No model call, no quota burned.
 
+import os from "node:os";
 import { formatFeatureReport } from "./compat/features.ts";
 import { historyRewriteHookCount } from "./pi-context-hook.ts";
 import { describeModels, FALLBACK_DESCRIPTORS, toPiModels } from "./model-catalog.ts";
 import { describeError } from "./errors.ts";
+import { getCachedQuota } from "./quota.ts";
 import type { AgyRuntime } from "./runtime.ts";
 import { maskEmail, providerIdFor } from "./accounts.ts";
 
@@ -13,12 +15,40 @@ export interface DoctorReport {
 	lines: string[];
 }
 
-export async function buildDoctor(runtime: AgyRuntime, options: { force?: boolean } = {}): Promise<DoctorReport> {
+/** Replace the user's home directory prefix with `~` so diagnostics can be shared safely. */
+export function sanitizePath(p: string, home: string = os.homedir()): string {
+	if (!home || !p) return p;
+	const norm = p.replace(/\\/g, "/");
+	const normHome = home.replace(/\\/g, "/").replace(/\/+$/, "");
+	if (norm.toLowerCase().startsWith(normHome.toLowerCase())) {
+		return `~${norm.slice(normHome.length)}`;
+	}
+	return p;
+}
+
+/** Detect the host surface (Pi CLI, Gentle Shell CLI, or Gentle Shell Desktop RPC). */
+export function detectHost(mode?: string, env: NodeJS.ProcessEnv = process.env): string {
+	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
+	const isGentle = Boolean(env.GENTLE_SHELL || env.GENTLE_SHELL_VERSION) || agentDir.includes(".gentle-shell");
+	const isRpc = mode === "rpc";
+	if (isGentle && isRpc) return "Gentle Shell Desktop (RPC)";
+	if (isGentle) return `Gentle Shell (${mode ?? "tui"})`;
+	if (isRpc) return "Pi (RPC)";
+	return `Pi (${mode ?? "tui"})`;
+}
+
+export async function buildDoctor(
+	runtime: AgyRuntime,
+	options: { force?: boolean; mode?: string } = {},
+): Promise<DoctorReport> {
 	const account = runtime.account;
 	const provider = account ? providerIdFor(account) : "agy";
-	const lines: string[] = [account ? `pi-agy-bridge doctor · ${provider}` : "pi-agy-bridge doctor"];
+	const lines: string[] = [account ? `pi-antigravity-native doctor · ${provider}` : "pi-antigravity-native doctor"];
 	let ok = true;
-	lines.push(`command: ${runtime.config.command}   state dir: ${runtime.stateDir}`);
+	lines.push(
+		`host: ${detectHost(options.mode)}   platform: ${process.platform}/${process.arch}   node: ${process.version}   transport: agy acp`,
+	);
+	lines.push(`command: ${sanitizePath(runtime.config.command)}   state dir: ${sanitizePath(runtime.stateDir)}`);
 	if (account) {
 		const identity = runtime.identity;
 		lines.push(
@@ -53,8 +83,25 @@ export async function buildDoctor(runtime: AgyRuntime, options: { force?: boolea
 	lines.push(
 		`coordination: pi-context rewrite registry hooks=${historyRewriteHookCount()} (ours included); /fresh cleanup registered`,
 	);
+	const cachedQuota = getCachedQuota({
+		command: runtime.config.command,
+		geminiDir: account ? runtime.stateDir : undefined,
+	});
+	if (cachedQuota) {
+		const summary = cachedQuota.groups
+			.map((g) => {
+				const parts = g.buckets
+					.filter((b) => !b.disabled)
+					.map((b) => `${b.window}=${Math.round(b.remainingFraction * 100)}%`);
+				return `${g.name}(${parts.join(", ")})`;
+			})
+			.join(" | ");
+		lines.push(`quota (cached): ${summary}`);
+	} else {
+		lines.push("quota: not queried yet (run /agy-native quota)");
+	}
 	if (pool.stderrTail.trim()) lines.push(`agy stderr (tail): ${pool.stderrTail.trim().split(/\r?\n/).slice(-3).join(" | ")}`);
-	lines.push(ok ? "result: ready" : "result: NOT ready — fix the item above, then run /agy-bridge doctor again");
+	lines.push(ok ? "result: ready" : "result: NOT ready — fix the item above, then run /agy-native doctor again");
 	return { ok, lines };
 }
 

@@ -1,0 +1,40 @@
+# Security Model
+
+This document is the sole authority on trust boundaries, credential handling, execution limits, and diagnostic sanitization for `@roddcode/pi-antigravity-native`.
+
+## Threat model
+
+`pi-antigravity-native` spawns Google's local `agy` binary (`agy acp` and `agy --print /usage`), exchanges JSON-RPC messages over stdio, and forwards model output into Pi Coding Agent.
+
+Primary risks:
+1. **Unintended native tool execution by `agy`:** `agy` ships with built-in file and shell tools.
+2. **Prompt injection via tool output:** Malicious file contents or command output could try to forge `<pi_tool_call>` tags.
+3. **Credential leakage or cross-account spending:** Exported `GEMINI_API_KEY` variables or misrouted multi-account tokens could silently bill the wrong account.
+4. **Secret or path leakage in diagnostics/logs:** Sharing `/agy-native doctor` output could expose usernames, emails, or tokens.
+
+## Controls & boundaries
+
+### 1. Authentication & secrets
+- **Default account:** Relies on `agy`'s own OS keyring / CLI sign-in. This package never reads, decrypts, stores, or transmits Google OAuth credentials.
+- **Environment scrubbing:** `GEMINI_API_KEY` and `GOOGLE_API_KEY` are stripped from every Google-login `agy` process (`withoutApiKeys` in `src/accounts.ts`, `cleanEnv` in `src/quota.ts`).
+- **Explicit API-key mode:** Only when a user explicitly configures a key via `/agy-native apikey` is it stored in a user-only file inside that account's isolated `gemini-apikey/` directory and never logged.
+- **Multi-account identity guard:** Extra accounts verify `agy`'s startup log confirms file-based token storage and the expected email before serving any turn (fail-closed).
+
+### 2. Native tool permission fence
+- Isolated `--gemini-dir` settings (`src/acp/staging.ts`) set `toolPermission: "strict"` and `agentMode: ""` so `agy` asks before every file or command tool.
+- The ACP client declares no file or terminal capabilities and answers every `session/request_permission` with a reject option (`src/acp/connection.ts`).
+- Intercepted calls are translated into Pi `toolCall`s (`src/native-tools.ts`) so **Pi's own permission gates** remain the sole execution authority.
+- **Known limitation:** `agy` built-in tools that do not request permission (e.g., `search_web`, `invoke_subagent`) cannot be blocked at the ACP permission hook; the tool protocol instructs the model not to call them.
+
+### 3. Untrusted tool output framing
+- Tool results returned to the model are wrapped in a code fence strictly longer than any backtick run inside the output, with sanitized attributes (`src/tool-protocol.ts`), preventing forged result boundaries.
+- A `<pi_tool_call>` block inside a Markdown code fence is still parsed as a call; Pi's approval gates act as the execution backstop.
+
+### 4. Process & filesystem hygiene
+- All child processes are spawned with `shell: false` (no shell injection).
+- Process-tree teardown uses identity-checked `System32\taskkill.exe` on Windows and process-group signals on POSIX (`src/acp/process-tree.ts`).
+- Diagnostics (`src/doctor.ts`) mask emails (`maskEmail`) and redact the user's home directory prefix (`sanitizePath`).
+
+## Vulnerability reporting
+
+Before public release, configure GitHub Private Vulnerability Reporting on `roddcode/pi-antigravity-native` and add the reporting link here. Do not open public issues with live tokens, logs, or private prompts.

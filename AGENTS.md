@@ -1,0 +1,48 @@
+# AGENTS.md — Operational Bootstrap
+
+## Scope
+
+`@roddcode/pi-antigravity-native` is a Pi Coding Agent provider extension bridging Google's official `agy acp` server. Do not add harness features, custom UI frameworks, memory stores, or runtime npm dependencies.
+
+## Commands
+
+```sh
+pnpm install                  # install devDependencies (zero runtime deps)
+npx tsc --noEmit              # strict TypeScript check
+node --test tests/*.test.ts   # unit, concurrency, and fake-ACP integration tests
+node compat/probe-cli.ts      # free live drift probe against installed `agy` (0 tokens)
+npm pack --dry-run            # verify published tarball contents
+```
+
+## Non-obvious constraints
+
+- **Zero runtime dependencies:** `package.json` must not add `dependencies`; rely on Node 22+ built-ins and Pi `peerDependencies`.
+- **Never pass `--agent` or `systemPrompt.append` to `agy acp`:** `agy >= 1.5.17` bills custom-agent sessions (`agentScript=true`) at ~4x quota. Keep default-agent mode (`src/acp/staging.ts`, `src/session-pool.ts`).
+- **Nothing parked:** Tool calls must cancel the active ACP turn and return `stopReason: "toolUse"` to Pi. Never hold open HTTP/RPC requests waiting for Pi tool execution.
+- **No credential access:** Never read, log, or forward OAuth tokens; strip `GEMINI_API_KEY` / `GOOGLE_API_KEY` from spawned `agy` environments unless an account is explicitly in `api-key` mode.
+- **Windows first-class:** All tests and process cleanup (`src/acp/process-tree.ts`, `src/atomic-write.ts`, `src/conversation-lock.ts`) must pass natively on Windows without POSIX-only shell assumptions.
+
+## Mandatory gates by change type
+
+| Change | Required verification |
+|---|---|
+| `src/tool-protocol.ts`, `src/native-tools.ts` | `npx tsc --noEmit` + `tests/tool-protocol.test.ts` + `tests/native-tools.test.ts` |
+| `src/stream.ts`, `src/session-pool.ts`, `src/acp/*` | `npx tsc --noEmit` + `tests/acp-integration.test.ts` |
+| `src/quota.ts`, `src/doctor.ts` | `npx tsc --noEmit` + `tests/quota.test.ts` |
+| `src/conversation-lock.ts`, `src/atomic-write.ts` | `npx tsc --noEmit` + `tests/conversation-lock.test.ts` |
+| `agy` version upgrade | `node compat/probe-cli.ts` + update `compat/baselines/` & `compat/matrix.json` |
+| Release / packaging | All tests green + `npm pack --dry-run` + `docs/COMPATIBILITY.md` updated |
+
+## Selective reading map
+
+- Contracts, lifecycle, and invariant enforcement: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Trust boundaries, secrets, and permissions: [SECURITY.md](SECURITY.md)
+- Verified hosts, OS, and `agy` versions: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+- Upstream attributions: [NOTICE.md](NOTICE.md)
+
+## Definition of Done
+
+1. `npx tsc --noEmit` exits 0.
+2. `node --test tests/*.test.ts` passes with 0 failures on Windows.
+3. No unverified claims added to `README.md` or `docs/COMPATIBILITY.md`.
+4. Any new invariant has a deterministic test or is explicitly marked `GAP` in `ARCHITECTURE.md`.

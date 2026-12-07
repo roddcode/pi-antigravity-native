@@ -18,6 +18,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { estimateContextTokens, estimateMessageTokens } from "./estimate.ts";
+import { buildQuotaHeaders, getCachedQuota } from "./quota.ts";
 import { PERMISSION_DENIED_UPDATE } from "./acp/connection.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpUpdate, AcpUsage } from "./acp/types.ts";
 import { readBackendAttempts, stepCount, type BackendAttempt } from "./conversation-store.ts";
@@ -917,7 +918,8 @@ async function runTurn(
 			try {
 				if (!responseReported && onResponse) {
 					responseReported = true;
-					await onResponse({ status: 200, headers: {} }, model);
+					const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined });
+					await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 				}
 				if (onProviderStreamEvent) {
 					await onProviderStreamEvent(update, model);
@@ -995,7 +997,8 @@ async function runTurn(
 		}
 		if (!responseReported && onResponse) {
 			responseReported = true;
-			await onResponse({ status: 200, headers: {} }, model);
+			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined });
+			await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 		}
 		return { result: first.result, cancelReason, wedged: false, ...(backend ? { backend } : {}) };
 	} finally {
