@@ -1,10 +1,14 @@
 # Pi Antigravity Native
 
+[![npm version](https://img.shields.io/npm/v/@roddcode/pi-antigravity-native)](https://www.npmjs.com/package/@roddcode/pi-antigravity-native)
+[![CI](https://github.com/roddcode/pi-antigravity-native/actions/workflows/ci.yml/badge.svg)](https://github.com/roddcode/pi-antigravity-native/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Use Google Antigravity models (Gemini and Claude) in [Pi Coding Agent](https://pi.dev) and [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) through Google's official `agy acp` CLI, keeping Pi's native tools, permissions, conversation history, and extensions.
 
 ## Install
 
-From npm (once published):
+From npm:
 
 ```sh
 pi install npm:@roddcode/pi-antigravity-native
@@ -65,7 +69,7 @@ This package is only a model provider bridge. Pi and Gentle Shell continue to ow
 |---|---|
 | Antigravity CLI (`agy acp`) | Verified against `1.5.25` (contract probe + live `/usage`) |
 | Gentle Shell (CLI & GPUI Desktop) | Verified live on Windows 11 (RPC, native tools, thinking, Engram) |
-| Pi Coding Agent (`>= 1.7.0`) | Supported via Pi's `createProvider` extension contract |
+| Pi Coding Agent (`>= 1.7.0`) | Verified live on Windows 11 (`1.7.0`, thinking streaming, native tools) |
 | OS & Node | Windows 11, Linux, and macOS verified in CI on Node 22 and 24 |
 
 Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).

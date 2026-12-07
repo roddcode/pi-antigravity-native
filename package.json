@@ -1,7 +1,7 @@
 {
   "name": "@roddcode/pi-antigravity-native",
-  "version": "0.1.0-dev.0",
-  "description": "Google Antigravity ACP bridge for Pi Coding Agent and Gentle Shell. Native tools, reasoning streaming and session management.",
+  "version": "0.1.0",
+  "description": "Google Antigravity ACP bridge for Pi Coding Agent and Gentle Shell. Gemini & Claude, native tools, streaming thinking, and live quota tracking.",
   "type": "module",
   "license": "MIT",
   "keywords": [

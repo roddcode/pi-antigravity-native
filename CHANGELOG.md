@@ -2,7 +2,7 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-07
 
 ### Added
 - Initial release built on `@timmyjl12/pi-agy-bridge@0.5.3` (`agy acp`, native Pi tool execution without parked turns, native thinking streaming, default-agent quota rate).
