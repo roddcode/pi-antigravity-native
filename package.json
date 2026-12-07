@@ -23,13 +23,14 @@
   "files": [
     "src",
     "compat",
+    "!compat/sdk-canary/**",
     "!**/__pycache__",
     "docs",
     "README.md",
     "ARCHITECTURE.md",
     "SECURITY.md",
     "CHANGELOG.md",
-    "NOTICE.md",
+    "THIRD_PARTY_NOTICES.md",
     "LICENSE"
   ],
   "pi": {

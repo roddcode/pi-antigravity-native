@@ -1,6 +1,6 @@
-# Security Model
+# Security
 
-This document is the sole authority on trust boundaries, credential handling, execution limits, and diagnostic sanitization for `@roddcode/pi-antigravity-native`.
+Trust boundaries, credential handling, execution limits, and diagnostic redaction for `@roddcode/pi-antigravity-native`.
 
 ## Threat model
 
@@ -35,6 +35,6 @@ Primary risks:
 - Process-tree teardown uses identity-checked `System32\taskkill.exe` on Windows and process-group signals on POSIX (`src/acp/process-tree.ts`).
 - Diagnostics (`src/doctor.ts`) mask emails (`maskEmail`) and redact the user's home directory prefix (`sanitizePath`).
 
-## Vulnerability reporting
+## Reporting vulnerabilities
 
-Before public release, configure GitHub Private Vulnerability Reporting on `roddcode/pi-antigravity-native` and add the reporting link here. Do not open public issues with live tokens, logs, or private prompts.
+Report security issues privately via [GitHub Security Advisories](https://github.com/roddcode/pi-antigravity-native/security/advisories/new). Do not open public issues containing live tokens, logs, or private prompts.

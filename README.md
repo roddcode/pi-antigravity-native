@@ -1,30 +1,10 @@
 # Pi Antigravity Native
 
-> A Google Antigravity ACP bridge for Pi Coding Agent and Gentle Shell.
+Use Google Antigravity models (Gemini and Claude) in [Pi Coding Agent](https://pi.dev) and [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) through Google's official `agy acp` CLI, keeping Pi's native tools, permissions, conversation history, and extensions.
 
-**Pi owns the agent loop. Antigravity provides the models.**
+## Install
 
-`@roddcode/pi-antigravity-native` connects Google's official `agy acp` server to [Pi Coding Agent](https://pi.dev) and [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) (CLI and GPUI Desktop) without replacing Pi's conversation history, tool execution, permissions, or extensions.
-
-## Why this architecture
-
-- **Native Pi tools & cards:** When the model requests a tool, the ACP turn is cancelled immediately (`nothing parked`) and Pi executes the tool natively with its own permissions, UI cards, and hooks. Long-running tools and human dialogs have no 180s MCP timeout.
-- **Native reasoning streaming:** `agent_thought_chunk` frames stream directly into Pi's `thinking_start` / `thinking_delta` / `thinking_end` events — no synthetic `Thought 0.0s` blocks or generic wrapper cards.
-- **Gemini and Claude over one official protocol:** Uses `agy acp` (verified on `agy 1.5.25`), avoiding fragile `stream-json` parsing and localhost MCP server registration.
-- **Default-agent quota rate:** Runs `agy` as its default agent (`agentScript=false`), avoiding the custom-agent quota multiplier introduced in `agy 1.5.17+`.
-- **Live quota inspection:** `/agy-native quota` queries `agy --print /usage --output-format json` (0 tokens consumed) and propagates cached quota headers via Pi's `onResponse` hook.
-- **Windows-hardened lifecycle:** Atomic file writes with Windows rename retries, `System32\taskkill.exe` process-tree cleanup, exclusive cross-process conversation locks with stale-PID takeover guards, and per-start log files.
-- **Zero runtime npm dependencies:** Built strictly on Node.js 22+ built-ins (`node:sqlite`, `node:child_process`, `node:crypto`) and Pi's peer APIs.
-
-## Requirements
-
-- Node.js `>= 22.19.0`
-- Google Antigravity CLI (`agy >= 1.5.1`, tested on `1.5.25`) signed in with an eligible Google account
-- Pi Coding Agent (`@earendil-works/pi-coding-agent >= 1.7.0`) or Gentle Shell CLI / Desktop
-
-## Installation
-
-### From npm (once published)
+From npm (once published):
 
 ```sh
 pi install npm:@roddcode/pi-antigravity-native
@@ -32,7 +12,7 @@ pi install npm:@roddcode/pi-antigravity-native
 gentle-shell install npm:@roddcode/pi-antigravity-native
 ```
 
-### From a local checkout
+From a local checkout:
 
 ```sh
 pnpm install
@@ -41,7 +21,27 @@ pi install /absolute/path/to/pi-antigravity-native
 gentle-shell install /absolute/path/to/pi-antigravity-native
 ```
 
-> Do not load another Antigravity bridge concurrently; provider IDs (`agy/*`) and commands can overlap.
+Requires Node.js `>= 22.19.0`, a signed-in Google Antigravity CLI (`agy >= 1.5.1`, tested on `1.5.25`), and Pi Coding Agent `>= 1.7.0` or Gentle Shell.
+
+> Do not load another Antigravity bridge at the same time; provider IDs (`agy/*`) will collide.
+
+## Quickstart
+
+After installing, open Pi or Gentle Shell and verify the setup:
+
+1. Run `/agy-native doctor` to check the `agy` handshake, host detection, and advertised models.
+2. Run `/agy-native quota` to inspect your 5-hour and weekly limits (consumes 0 tokens).
+3. Run `/model` and select an `agy/*` Gemini or Claude model.
+
+## Why not an MCP-based Antigravity bridge?
+
+Several Antigravity bridges expose Pi's tools through a local MCP server and keep the ACP turn parked while tools execute. This extension hands execution back to Pi: when the model requests a tool, the bridge cancels the ACP turn immediately (`nothing parked`) and returns `stopReason: "toolUse"`. Pi runs the tool with its own approval gates, UI cards, hooks, and without a 180-second MCP timeout.
+
+Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `thinking_start`, `thinking_delta`, and `thinking_end` events.
+
+Sessions run with `agy`'s default agent (`agentScript=false`) to avoid the 4x custom-agent quota multiplier introduced in `agy 1.5.17+`. The package has zero runtime npm dependencies (Node 22+ built-ins only) and handles Windows process cleanup (`taskkill.exe`), atomic writes, and PID-checked conversation locks natively.
+
+This package is only a model provider bridge. Pi and Gentle Shell continue to own the agent loop, memory (Engram), subagents, and extensions.
 
 ## Commands
 
@@ -57,27 +57,33 @@ gentle-shell install /absolute/path/to/pi-antigravity-native
 | `/agy-native models [id]` | List models advertised by the account's `agy` process |
 | `/agy-native reset [id\|all]` | Stop `agy` process(es) and clear pooled sessions |
 
-## Gentle Shell CLI & Desktop (GPUI/RPC)
+## Compatibility
 
-Gentle Shell Desktop runs `gentle-shell --mode rpc` per tab. Because this extension uses Pi's public provider contract and falls back to `ui.select` / `ui.input` / `ui.confirm` outside TUI mode, no Rust changes are required. Engram, Gentle Agents, Gentle Review, and Pi skills remain owned by the host.
+| Environment | Status |
+|---|---|
+| Antigravity CLI (`agy acp`) | Verified against `1.5.25` (contract probe + live `/usage`) |
+| Pi Coding Agent (`>= 1.7.0`) | Provider extension (live verification pending) |
+| Gentle Shell CLI | Provider extension (live verification pending) |
+| Gentle Shell Desktop (GPUI) | RPC fallback (live verification pending) |
+| OS | Windows 11 verified locally; Linux and macOS CI configured |
 
-## Non-goals
+Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
-`pi-antigravity-native` is strictly a model provider bridge. It is **not**:
+## Troubleshooting
 
-- Another agent harness or replacement for Pi / Gentle Shell
-- A memory system (use Engram) or subagent orchestrator (use Gentle Agents / Pi subagents)
-- An unofficial reimplementation of Google's Antigravity API
-- A UI framework or an automatic retry engine for mutating tool calls
+- **`agy` not found or not signed in:** Confirm `agy --version` works in your shell, sign in with `agy`, and rerun `/agy-native doctor`.
+- **Duplicate or conflicting `agy/*` models:** Uninstall any other Antigravity bridge extension before loading `@roddcode/pi-antigravity-native`.
+- **HTTP 429 / quota exhausted:** Run `/agy-native quota` (0 tokens) to check 5-hour and weekly buckets for Gemini vs Claude/GPT, or add a second account via `/agy-native add`.
+- **Stuck session after an interrupted turn:** Run `/agy-native reset` (or `/agy-native reset all`) to terminate background `agy` processes and clear pooled sessions.
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — technical contracts, lifecycle, and enforced invariants
+- [ARCHITECTURE.md](ARCHITECTURE.md) — module boundaries, `nothing parked` lifecycle, and invariants
 - [SECURITY.md](SECURITY.md) — threat model, credential isolation, and permission boundaries
-- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — empirical verification matrix
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — verified environments and pending checks
 - [CHANGELOG.md](CHANGELOG.md) — release history
-- [NOTICE.md](NOTICE.md) — upstream MIT attributions (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream MIT licenses (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
 
 ## License
 
-MIT. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

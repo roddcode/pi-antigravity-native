@@ -1,7 +1,5 @@
 # Architecture
 
-## TL;DR
-
 `pi-antigravity-native` is a Pi `createProvider` extension backed by Google's official `agy acp` JSON-RPC 2.0 stdio server. Pi owns the agent loop, history, approvals, and tool execution; `agy` is used strictly as the model backend. No turn is ever parked waiting on a Pi tool.
 
 ## Component boundaries
@@ -46,9 +44,12 @@
 | Stale-PID lock takeover yields strictly one winner; atomic writes never corrupt JSON | Concurrency & atomic-write unit tests | `tests/conversation-lock.test.ts` |
 | Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract | `tests/quota.test.ts`, `src/quota.ts` |
 | Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
-| Mutating tool calls are never auto-retried on ambiguous failure | `streamAgy` never replays a prompt after `toolUse` or partial execution; **GAP:** no dedicated automated test for post-mutation disconnect | `GAP` (tracked for v0.1.0) |
 | Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.25.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
-| End-to-end verification in Gentle Shell Desktop (GPUI/RPC) with Engram & Gentle Agents | Manual live verification required on host | `GAP` (see `docs/COMPATIBILITY.md`) |
+
+## Known gaps
+
+- **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, but there is no dedicated automated test for a disconnect immediately after a mutating tool call (tracked for `v0.1.0`).
+- **Gentle Shell Desktop (GPUI/RPC) live run:** End-to-end verification with Engram and Gentle Agents on the host is pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Upgrading `agy` baselines
 

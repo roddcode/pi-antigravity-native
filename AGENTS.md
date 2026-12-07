@@ -38,7 +38,7 @@ npm pack --dry-run            # verify published tarball contents
 - Contracts, lifecycle, and invariant enforcement: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Trust boundaries, secrets, and permissions: [SECURITY.md](SECURITY.md)
 - Verified hosts, OS, and `agy` versions: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
-- Upstream attributions: [NOTICE.md](NOTICE.md)
+- Upstream attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
 ## Definition of Done
 
