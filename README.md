@@ -78,11 +78,11 @@ Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — module boundaries, `nothing parked` lifecycle, and invariants
-- [SECURITY.md](SECURITY.md) — threat model, credential isolation, and permission boundaries
-- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — verified environments and pending checks
-- [CHANGELOG.md](CHANGELOG.md) — release history
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — upstream MIT licenses (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
+- [ARCHITECTURE.md](ARCHITECTURE.md): module boundaries, `nothing parked` lifecycle, and invariants
+- [SECURITY.md](SECURITY.md): threat model, credential isolation, and permission boundaries
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): verified environments and pending checks
+- [CHANGELOG.md](CHANGELOG.md): release history
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): upstream MIT licenses (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
 
 ## License
 

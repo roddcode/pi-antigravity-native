@@ -27,7 +27,7 @@
 2. `src/transcript.ts` splits `[system, tools] | history | latest` and computes a SHA-256 hash chain.
 3. `src/session-pool.ts` reuses a warm ACP session **only** when the hash chain extends the session's exact prefix and the previous turn ended cleanly (`end_turn` or our own tool-call cancel). Otherwise it creates a fresh session (`session/new` without `--agent` or `systemPrompt.append`).
 4. `agy acp` streams `agent_thought_chunk` (→ Pi `thinking_start`/`thinking_delta`/`thinking_end`) and `agent_message_chunk` (→ `ToolCallStreamParser` → Pi `text_*` or `toolCall`).
-5. On the first complete `<pi_tool_call>` block — or a mapped native `agy` tool call — the bridge sends `session/cancel`, finishes the Pi stream with `stopReason: "toolUse"`, and returns the session to the pool (`idle`).
+5. On the first complete `<pi_tool_call>` block (or a mapped native `agy` tool call), the bridge sends `session/cancel`, finishes the Pi stream with `stopReason: "toolUse"`, and returns the session to the pool (`idle`).
 6. Pi executes the tool with its own permissions and calls `streamAgy` again with the `toolResult`; the pooled session continues with only the new suffix.
 
 ## Invariants & enforcement
@@ -55,7 +55,7 @@
 
 When `agy` updates, run `node compat/probe-cli.ts`:
 - Exit `0`: identical to baseline.
-- Exit `1`: additive changes only — inspect output, run `node compat/probe-cli.ts --record`, and add the version to `compat/matrix.json`.
-- Exit `2`: breaking drift — update `src/compat/features.ts` and affected modules before recording.
+- Exit `1`: additive changes only. Inspect output, run `node compat/probe-cli.ts --record`, and add the version to `compat/matrix.json`.
+- Exit `2`: breaking drift. Update `src/compat/features.ts` and affected modules before recording.
 
 For security boundaries and credential handling, see [SECURITY.md](SECURITY.md).

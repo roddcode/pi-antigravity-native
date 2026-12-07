@@ -20,5 +20,5 @@ Empirical verification record for `@roddcode/pi-antigravity-native`. Simulated t
 |---|---|---|
 | Live authenticated multi-turn session in Gentle Shell CLI (`gentle-pi 5.1.0`) | Pending | Requires switching active host extension from `@3d24rd0/pi-antigravity-bridge` |
 | Live authenticated session in Gentle Shell Desktop (GPUI / `--mode rpc`) | Pending | Verify model picker, thinking streaming, Engram, Gentle Agents, multi-tab isolation |
-| Live authenticated session in standalone Pi Coding Agent (`1.7.x` / `1.8.x`) | Pending | — |
+| Live authenticated session in standalone Pi Coding Agent (`1.7.x` / `1.8.x`) | Pending | - |
 | Linux (`ubuntu-latest`) & macOS (`macos-latest`) CI | Pending | Configured in `.github/workflows/ci.yml`; runs on first GitHub push |

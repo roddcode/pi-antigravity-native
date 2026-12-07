@@ -1,4 +1,4 @@
-# AGENTS.md — Operational Bootstrap
+# AGENTS.md: Operational Bootstrap
 
 ## Scope
 
