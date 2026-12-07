@@ -37,7 +37,9 @@ After installing, open Pi or Gentle Shell and verify the setup:
 
 Several Antigravity bridges expose Pi's tools through a local MCP server and keep the ACP turn parked while tools execute. This extension hands execution back to Pi: when the model requests a tool, the bridge cancels the ACP turn immediately (`nothing parked`) and returns `stopReason: "toolUse"`. Pi runs the tool with its own approval gates, UI cards, hooks, and without a 180-second MCP timeout.
 
-Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `thinking_start`, `thinking_delta`, and `thinking_end` events.
+Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `thinking_start`, `thinking_delta`, and `thinking_end` events. Image inputs are forwarded as ACP image blocks with SHA-256 digests so warm session reuse stays intact.
+
+When an `agy/*` model is active, the status bar displays cached quota for the active model bucket (for example, `AGY 90% (wk 56%)`) in plain text compatible with both Pi TUI and Gentle Shell Desktop (GPUI/RPC), and notifies once if quota drops to 20% or 0%.
 
 Sessions run with `agy`'s default agent (`agentScript=false`) to avoid the 4x custom-agent quota multiplier introduced in `agy 1.5.17+`. The package has zero runtime npm dependencies (Node 22+ built-ins only) and handles Windows process cleanup (`taskkill.exe`), atomic writes, and PID-checked conversation locks natively.
 
@@ -62,10 +64,9 @@ This package is only a model provider bridge. Pi and Gentle Shell continue to ow
 | Environment | Status |
 |---|---|
 | Antigravity CLI (`agy acp`) | Verified against `1.5.25` (contract probe + live `/usage`) |
-| Pi Coding Agent (`>= 1.7.0`) | Provider extension (live verification pending) |
-| Gentle Shell CLI | Provider extension (live verification pending) |
-| Gentle Shell Desktop (GPUI) | RPC fallback (live verification pending) |
-| OS | Windows 11 verified locally; Linux and macOS CI configured |
+| Gentle Shell (CLI & GPUI Desktop) | Verified live on Windows 11 (RPC, native tools, thinking, Engram) |
+| Pi Coding Agent (`>= 1.7.0`) | Supported via Pi's `createProvider` extension contract |
+| OS & Node | Windows 11, Linux, and macOS verified in CI on Node 22 and 24 |
 
 Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 

@@ -49,7 +49,7 @@
 ## Known gaps
 
 - **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, but there is no dedicated automated test for a disconnect immediately after a mutating tool call (tracked for `v0.1.0`).
-- **Gentle Shell Desktop (GPUI/RPC) live run:** End-to-end verification with Engram and Gentle Agents on the host is pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+- **Standalone Pi live run:** Live verification has been run on Gentle Shell (CLI/Desktop); standalone Pi (`1.7.x` / `1.8.x`) live verification is still pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Upgrading `agy` baselines
 

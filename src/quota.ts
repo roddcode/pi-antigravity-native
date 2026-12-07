@@ -281,3 +281,94 @@ export function formatQuotaReport(report: QuotaReport, label = "agy"): string {
 	}
 	return lines.join("\n");
 }
+
+export const QUOTA_LOW_THRESHOLD_PCT = 20;
+
+export type QuotaSeverity = "ok" | "low" | "exhausted";
+
+export interface QuotaStatusSnapshot {
+	text: string;
+	severity: QuotaSeverity;
+	groupName: string;
+	fiveHourPct?: number;
+	weeklyPct?: number;
+	resetTime?: string;
+}
+
+function formatShortReset(iso: string | undefined): string | undefined {
+	if (!iso) return undefined;
+	const match = /T(\d{2}:\d{2})/.exec(iso);
+	return match ? `${match[1]}Z` : undefined;
+}
+
+/** Format a plain-text (ANSI-free) status bar chip for Pi TUI and Gentle Shell Desktop RPC. */
+export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix = "AGY"): QuotaStatusSnapshot | undefined {
+	const group = selectQuotaGroup(report, modelId);
+	if (!group) return undefined;
+	const active = group.buckets.filter((b) => !b.disabled);
+	if (active.length === 0) return undefined;
+
+	const fiveHour = active.find((b) => b.window === "5h");
+	const weekly = active.find((b) => b.window === "weekly");
+	const fiveHourPct = fiveHour ? Math.round(fiveHour.remainingFraction * 100) : undefined;
+	const weeklyPct = weekly ? Math.round(weekly.remainingFraction * 100) : undefined;
+	if (fiveHourPct === undefined && weeklyPct === undefined) return undefined;
+
+	const values = [fiveHourPct, weeklyPct].filter((v): v is number => v !== undefined);
+	const minPct = Math.min(...values);
+	const severity: QuotaSeverity = minPct === 0 ? "exhausted" : minPct <= QUOTA_LOW_THRESHOLD_PCT ? "low" : "ok";
+
+	const resetSource = fiveHourPct === 0 ? fiveHour : weeklyPct === 0 ? weekly : fiveHour ?? weekly;
+	const shortReset = severity === "exhausted" ? formatShortReset(resetSource?.resetTime) : undefined;
+	const lowTag = severity === "low" ? " low" : "";
+	const resetSuffix = shortReset ? ` · resets ${shortReset}` : "";
+
+	let text: string;
+	if (fiveHourPct !== undefined) {
+		const wkSuffix = weeklyPct !== undefined ? ` (wk ${weeklyPct}%)` : "";
+		text = `${prefix}${lowTag} ${fiveHourPct}%${wkSuffix}${resetSuffix}`;
+	} else {
+		text = `${prefix}${lowTag} wk ${weeklyPct}%${resetSuffix}`;
+	}
+
+	return {
+		text,
+		severity,
+		groupName: group.name,
+		...(fiveHourPct !== undefined ? { fiveHourPct } : {}),
+		...(weeklyPct !== undefined ? { weeklyPct } : {}),
+		...(resetSource?.resetTime ? { resetTime: resetSource.resetTime } : {}),
+	};
+}
+
+const SEVERITY_RANK: Record<QuotaSeverity, number> = { ok: 0, low: 1, exhausted: 2 };
+
+/** Tracks downward quota threshold crossings per account/group to notify once without spam. */
+export class QuotaAlertTracker {
+	readonly #warned = new Map<string, number>();
+
+	evaluate(accountId: string, snapshot: QuotaStatusSnapshot): string | undefined {
+		const key = `${accountId}::${snapshot.groupName}`;
+		if (snapshot.severity === "ok") {
+			this.#warned.delete(key);
+			return undefined;
+		}
+		const rank = SEVERITY_RANK[snapshot.severity];
+		const prev = this.#warned.get(key) ?? 0;
+		if (rank <= prev) return undefined;
+		this.#warned.set(key, rank);
+		const state = snapshot.severity === "exhausted" ? "quota exhausted" : "quota low";
+		return `pi-antigravity-native: ${snapshot.groupName} ${state} (${snapshot.text}).`;
+	}
+
+	reset(accountId?: string): void {
+		if (!accountId) {
+			this.#warned.clear();
+			return;
+		}
+		const prefix = `${accountId}::`;
+		for (const key of [...this.#warned.keys()]) {
+			if (key.startsWith(prefix)) this.#warned.delete(key);
+		}
+	}
+}

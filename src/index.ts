@@ -1,9 +1,16 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
 import { DEFAULT_ACCOUNT, maskEmail } from "./accounts.ts";
 import { describeError } from "./errors.ts";
-import { fetchQuota, formatQuotaReport } from "./quota.ts";
+import {
+	fetchQuota,
+	formatQuotaReport,
+	formatQuotaStatus,
+	getCachedQuota,
+	QuotaAlertTracker,
+	type QuotaReport,
+} from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
 import {
@@ -42,6 +49,23 @@ const COMMANDS: readonly AutocompleteItem[] = [
 ];
 
 const USAGE = `Usage: /agy-native [${COMMANDS.map((command) => command.label).join(" | ")}]`;
+const QUOTA_STATUS_KEY = "agy-quota";
+
+type ModelRef = { provider?: string; id?: string } | undefined;
+
+function resolveAccountForModel(
+	manager: AccountManager,
+	model: ModelRef,
+): { accountId: string; runtime: AgyRuntime; prefix: string } | undefined {
+	const provider = model?.provider;
+	if (!provider || (provider !== "agy" && !provider.startsWith("agy-"))) return undefined;
+	const accountId = manager.resolve(provider);
+	if (!accountId) return undefined;
+	const runtime = manager.runtimeFor(accountId);
+	if (!runtime || runtime.authMode === "api-key") return undefined;
+	const prefix = accountId === DEFAULT_ACCOUNT ? "AGY" : `AGY(${runtime.account?.alias ?? accountId})`;
+	return { accountId, runtime, prefix };
+}
 
 export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void> {
 	// Nothing is started here: each account's `agy acp` process is created on first use, so loading this extension
@@ -52,6 +76,55 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	manager.registerDefault();
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
+	const quotaAlerts = new QuotaAlertTracker();
+	let statusSeq = 0;
+	let activeUi: ExtensionContext["ui"] | undefined;
+
+	const refreshQuotaStatus = (ctx: Pick<ExtensionContext, "ui">, model: ModelRef, allowFetch = true): void => {
+		const seq = ++statusSeq;
+		const target = resolveAccountForModel(manager, model);
+		if (!target) {
+			try {
+				ctx.ui?.setStatus?.(QUOTA_STATUS_KEY, undefined);
+			} catch {
+				/* Status bar is cosmetic. */
+			}
+			return;
+		}
+		const quotaOpts = {
+			command: target.runtime.config.command,
+			geminiDir: target.runtime.account ? target.runtime.stateDir : undefined,
+		};
+		const apply = (report: QuotaReport): void => {
+			if (seq !== statusSeq) return;
+			const snapshot = formatQuotaStatus(report, model?.id, target.prefix);
+			if (!snapshot) return;
+			try {
+				ctx.ui?.setStatus?.(QUOTA_STATUS_KEY, snapshot.text);
+			} catch {
+				/* Status bar is cosmetic. */
+			}
+			const warning = quotaAlerts.evaluate(target.accountId, snapshot);
+			if (warning) {
+				try {
+					ctx.ui?.notify?.(warning, "warning");
+				} catch {
+					/* Notification is best-effort. */
+				}
+			}
+		};
+		const cached = getCachedQuota(quotaOpts);
+		if (cached) {
+			apply(cached);
+			return;
+		}
+		if (!allowFetch) return;
+		void fetchQuota(quotaOpts)
+			.then(apply)
+			.catch((error: unknown) => {
+				target.runtime.trace(`quota status refresh failed: ${describeError(error)}`);
+			});
+	};
 
 	pi.registerCommand("agy-native", {
 		description: "pi-antigravity-native: accounts & settings menu, status, quota, doctor (Antigravity via agy acp)",
@@ -59,7 +132,10 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		handler: async (args, ctx) => {
 			const say: Notify = (message, level) => ctx.ui.notify(message, level);
 			try {
-				await handle(manager, (args ?? "").trim(), ctx, say);
+				await handle(manager, (args ?? "").trim(), ctx, say, {
+					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
+					onReset: (accountId) => quotaAlerts.reset(accountId),
+				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
 			}
@@ -69,6 +145,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	let pruneScheduled = false;
 	let pruneTimer: NodeJS.Timeout | undefined;
 	pi.on("session_start", async (_event, ctx) => {
+		activeUi = ctx.ui;
 		notify = (message, level) => ctx.ui.notify(message, level);
 		// Housekeeping off the start path: a minute later, at most every few hours across all pi processes.
 		if (!pruneScheduled) {
@@ -85,12 +162,31 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
+		refreshQuotaStatus(ctx, ctx.model);
+	});
+
+	pi.on("model_select", (event, ctx) => {
+		activeUi = ctx.ui;
+		refreshQuotaStatus(ctx, event.model);
+	});
+
+	pi.on("agent_end", (_event, ctx) => {
+		activeUi = ctx.ui;
+		refreshQuotaStatus(ctx, ctx.model);
 	});
 
 	// Every shutdown reason replaces this extension runtime. Recycle rather than permanently disposing the pool:
 	// a background caller (for example pi-advisor's retry) can finish against the outgoing ModelRuntime and must
 	// not hit a terminal shutdown latch. Hooks stay detached; a late process is bounded by the normal idle reaper.
 	pi.on("session_shutdown", async () => {
+		statusSeq++;
+		try {
+			activeUi?.setStatus?.(QUOTA_STATUS_KEY, undefined);
+		} catch {
+			/* Status bar is cosmetic. */
+		}
+		activeUi = undefined;
+		quotaAlerts.reset();
 		if (pruneTimer) {
 			clearTimeout(pruneTimer);
 			pruneTimer = undefined;
@@ -127,8 +223,19 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 	return ids.length ? ids.map((entry) => ({ value: `${sub} ${entry.id}`, label: entry.id, description: entry.note })) : null;
 }
 
-/** One `/agy-bridge` invocation. Every branch calls the same function the menu uses. */
-export async function handle(manager: AccountManager, args: string, ctx: ExtensionCommandContext, say: Notify): Promise<void> {
+export interface HandleCallbacks {
+	onQuotaFetched?: () => void;
+	onReset?: (accountId?: string) => void;
+}
+
+/** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
+export async function handle(
+	manager: AccountManager,
+	args: string,
+	ctx: ExtensionCommandContext,
+	say: Notify,
+	callbacks?: HandleCallbacks,
+): Promise<void> {
 	const [action = "", first, ...rest] = args.split(/\s+/).filter(Boolean);
 	await manager.load();
 	const need = (): string => {
@@ -234,8 +341,13 @@ export async function handle(manager: AccountManager, args: string, ctx: Extensi
 		case "reset":
 			if (!first || first === "all") {
 				await manager.resetAll();
+				callbacks?.onReset?.();
 				say(first ? "pi-agy-bridge: every agy process reset" : "pi-agy-bridge: agy processes and pooled sessions reset", "info");
-			} else await runAccountAction(manager, need(), "reset", ctx, say);
+			} else {
+				const id = need();
+				await runAccountAction(manager, id, "reset", ctx, say);
+				callbacks?.onReset?.(id);
+			}
 			return;
 		case "doctor": {
 			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT);
@@ -250,6 +362,7 @@ export async function handle(manager: AccountManager, args: string, ctx: Extensi
 				command: targetRuntime.config.command,
 				geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
 			});
+			callbacks?.onQuotaFetched?.();
 			say(formatQuotaReport(report, id === DEFAULT_ACCOUNT ? "agy" : `agy-${targetRuntime.account?.alias ?? id}`), "info");
 			return;
 		}
@@ -265,4 +378,4 @@ export { AccountManager } from "./account-manager.ts";
 export { createAgyProvider } from "./provider.ts";
 export { AgyRuntime } from "./runtime.ts";
 export { makeStreamAgy } from "./stream.ts";
-export { fetchQuota, parseQuotaJson, buildQuotaHeaders, formatQuotaReport } from "./quota.ts";
+export { fetchQuota, parseQuotaJson, buildQuotaHeaders, formatQuotaReport, formatQuotaStatus, QuotaAlertTracker } from "./quota.ts";
