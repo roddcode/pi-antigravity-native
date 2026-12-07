@@ -295,14 +295,21 @@ export interface QuotaStatusSnapshot {
 	resetTime?: string;
 }
 
+function shortGroupLabel(name: string): string {
+	const lower = name.toLowerCase();
+	if (lower.includes("claude") || lower.includes("gpt")) return "claude/gpt";
+	if (lower.includes("gemini")) return "gemini";
+	return lower;
+}
+
 function formatShortReset(iso: string | undefined): string | undefined {
 	if (!iso) return undefined;
 	const match = /T(\d{2}:\d{2})/.exec(iso);
 	return match ? `${match[1]}Z` : undefined;
 }
 
-/** Format a plain-text (ANSI-free) status bar chip for Pi TUI and Gentle Shell Desktop RPC. */
-export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix = "AGY"): QuotaStatusSnapshot | undefined {
+/** Format a plain-text (ANSI-free) status bar chip for Pi standalone fallback. */
+export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix = "agy"): QuotaStatusSnapshot | undefined {
 	const group = selectQuotaGroup(report, modelId);
 	if (!group) return undefined;
 	const active = group.buckets.filter((b) => !b.disabled);
@@ -322,13 +329,14 @@ export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix 
 	const shortReset = severity === "exhausted" ? formatShortReset(resetSource?.resetTime) : undefined;
 	const lowTag = severity === "low" ? " low" : "";
 	const resetSuffix = shortReset ? ` · resets ${shortReset}` : "";
+	const groupLabel = shortGroupLabel(group.name);
 
 	let text: string;
 	if (fiveHourPct !== undefined) {
-		const wkSuffix = weeklyPct !== undefined ? ` (wk ${weeklyPct}%)` : "";
-		text = `${prefix}${lowTag} ${fiveHourPct}%${wkSuffix}${resetSuffix}`;
+		const wkSuffix = weeklyPct !== undefined ? ` · ${weeklyPct}% week` : "";
+		text = `${prefix} · ${groupLabel}${lowTag} ${fiveHourPct}%${wkSuffix}${resetSuffix}`;
 	} else {
-		text = `${prefix}${lowTag} wk ${weeklyPct}%${resetSuffix}`;
+		text = `${prefix} · ${groupLabel}${lowTag} ${weeklyPct}% week${resetSuffix}`;
 	}
 
 	return {
@@ -338,6 +346,109 @@ export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix 
 		...(fiveHourPct !== undefined ? { fiveHourPct } : {}),
 		...(weeklyPct !== undefined ? { weeklyPct } : {}),
 		...(resetSource?.resetTime ? { resetTime: resetSource.resetTime } : {}),
+	};
+}
+
+export const GENTLE_USAGE_SOURCE_EVENT = "gentle-pi:usage-source/v1";
+export const GENTLE_USAGE_SOURCE_SCHEMA = "gentle-pi.usage-source/v1";
+
+const WINDOW_SPEC: Record<string, { label: string; windowSeconds: number; order: number }> = {
+	"5h": { label: "5h", windowSeconds: 18_000, order: 0 },
+	weekly: { label: "week", windowSeconds: 604_800, order: 1 },
+};
+
+export interface GentleUsageWindow {
+	label: string;
+	usedPercent: number;
+	windowSeconds: number;
+	resetAt: number | null;
+}
+
+export interface GentleUsageLimit {
+	name: string;
+	windows: GentleUsageWindow[];
+	limitReached: boolean;
+}
+
+export interface GentleProviderUsage {
+	provider: string;
+	plan: string | undefined;
+	limits: GentleUsageLimit[];
+	fetchedAt: number;
+}
+
+export interface GentleUsageSource {
+	schema: typeof GENTLE_USAGE_SOURCE_SCHEMA;
+	provider: string;
+	pendingNote?: string;
+	fetch(apiKey: string | undefined, fetchFn: typeof fetch, now: number): Promise<GentleProviderUsage | undefined>;
+}
+
+/** Map a QuotaReport to Gentle Shell's gentle-pi.usage-source/v1 contract. */
+export function toGentleUsage(
+	report: QuotaReport,
+	provider: string,
+	activeModelId?: string,
+	plan = "antigravity",
+): GentleProviderUsage {
+	const activeGroup = activeModelId ? selectQuotaGroup(report, activeModelId) : undefined;
+	const selectedGroups = activeGroup ? [activeGroup] : report.groups;
+
+	const limits: GentleUsageLimit[] = [];
+	for (const group of selectedGroups) {
+		const activeBuckets = group.buckets.filter((b) => !b.disabled && b.window in WINDOW_SPEC);
+		if (activeBuckets.length === 0) continue;
+		activeBuckets.sort((a, b) => WINDOW_SPEC[a.window]!.order - WINDOW_SPEC[b.window]!.order);
+		const windows: GentleUsageWindow[] = activeBuckets.map((b) => {
+			const spec = WINDOW_SPEC[b.window]!;
+			const usedPercent = Math.max(0, Math.min(100, Math.round((1 - b.remainingFraction) * 100)));
+			const parsedReset = b.resetTime ? Date.parse(b.resetTime) : Number.NaN;
+			return {
+				label: spec.label,
+				usedPercent,
+				windowSeconds: spec.windowSeconds,
+				resetAt: Number.isFinite(parsedReset) ? parsedReset : null,
+			};
+		});
+		limits.push({
+			name: shortGroupLabel(group.name),
+			windows,
+			limitReached: activeBuckets.some((b) => b.remainingFraction <= 0),
+		});
+	}
+
+	return {
+		provider,
+		plan: activeGroup ? `${plan} · ${shortGroupLabel(activeGroup.name)}` : plan,
+		limits,
+		fetchedAt: report.fetchedAt,
+	};
+}
+
+export interface GentleUsageSourceOptions {
+	provider: string;
+	loadReport: () => Promise<QuotaReport>;
+	getActiveModelId?: () => string | undefined;
+	plan?: string;
+	pendingNote?: string;
+}
+
+/** Build a gentle-pi:usage-source/v1 descriptor for native Gentle Shell CLI & GPUI integration. */
+export function createGentleUsageSource(options: GentleUsageSourceOptions): GentleUsageSource {
+	return {
+		schema: GENTLE_USAGE_SOURCE_SCHEMA,
+		provider: options.provider,
+		pendingNote: options.pendingNote ?? "no usage yet · r to fetch",
+		fetch: async (_apiKey, _fetchFn, now) => {
+			try {
+				const report = await options.loadReport();
+				const usage = toGentleUsage(report, options.provider, options.getActiveModelId?.(), options.plan);
+				if (usage.limits.length === 0) return undefined;
+				return { ...usage, fetchedAt: report.fetchedAt || now };
+			} catch {
+				return undefined;
+			}
+		},
 	};
 }
 

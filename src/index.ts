@@ -1,14 +1,19 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
-import { DEFAULT_ACCOUNT, maskEmail } from "./accounts.ts";
+import { DEFAULT_ACCOUNT, maskEmail, providerIdFor } from "./accounts.ts";
+import { isGentleShellHost } from "./doctor.ts";
 import { describeError } from "./errors.ts";
 import {
+	createGentleUsageSource,
 	fetchQuota,
 	formatQuotaReport,
 	formatQuotaStatus,
+	GENTLE_USAGE_SOURCE_EVENT,
+	GENTLE_USAGE_SOURCE_SCHEMA,
 	getCachedQuota,
 	QuotaAlertTracker,
+	toGentleUsage,
 	type QuotaReport,
 } from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
@@ -63,7 +68,7 @@ function resolveAccountForModel(
 	if (!accountId) return undefined;
 	const runtime = manager.runtimeFor(accountId);
 	if (!runtime || runtime.authMode === "api-key") return undefined;
-	const prefix = accountId === DEFAULT_ACCOUNT ? "AGY" : `AGY(${runtime.account?.alias ?? accountId})`;
+	const prefix = accountId === DEFAULT_ACCOUNT ? "agy" : `agy(${runtime.account?.alias ?? accountId})`;
 	return { accountId, runtime, prefix };
 }
 
@@ -77,10 +82,45 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 	const quotaAlerts = new QuotaAlertTracker();
+	const isGentle = isGentleShellHost();
 	let statusSeq = 0;
 	let activeUi: ExtensionContext["ui"] | undefined;
+	let activeModel: ModelRef;
 
-	const refreshQuotaStatus = (ctx: Pick<ExtensionContext, "ui">, model: ModelRef, allowFetch = true): void => {
+	const registerGentleUsageSources = (onlyProvider?: string): void => {
+		if (typeof pi.events?.emit !== "function") return;
+		const emitFor = (provider: string, targetRuntime: AgyRuntime): void => {
+			if (onlyProvider && provider !== onlyProvider) return;
+			if (targetRuntime.authMode === "api-key") return;
+			const quotaOpts = {
+				command: targetRuntime.config.command,
+				geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
+			};
+			pi.events.emit(
+				GENTLE_USAGE_SOURCE_EVENT,
+				createGentleUsageSource({
+					provider,
+					loadReport: () => fetchQuota(quotaOpts),
+					getActiveModelId: () => (activeModel?.provider === provider ? activeModel.id : undefined),
+				}),
+			);
+		};
+		emitFor("agy", runtime);
+		for (const account of manager.accounts) {
+			if (!account.enabled) continue;
+			const accRuntime = manager.runtimeFor(account.id);
+			if (accRuntime) emitFor(providerIdFor(account), accRuntime);
+		}
+	};
+	registerGentleUsageSources();
+
+	const refreshQuotaStatus = (
+		ctx: Pick<ExtensionContext, "ui">,
+		model: ModelRef,
+		allowFetch = true,
+		forceRefresh = false,
+	): void => {
+		activeModel = model;
 		const seq = ++statusSeq;
 		const target = resolveAccountForModel(manager, model);
 		if (!target) {
@@ -99,10 +139,12 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 			if (seq !== statusSeq) return;
 			const snapshot = formatQuotaStatus(report, model?.id, target.prefix);
 			if (!snapshot) return;
-			try {
-				ctx.ui?.setStatus?.(QUOTA_STATUS_KEY, snapshot.text);
-			} catch {
-				/* Status bar is cosmetic. */
+			if (!isGentle) {
+				try {
+					ctx.ui?.setStatus?.(QUOTA_STATUS_KEY, snapshot.text);
+				} catch {
+					/* Status bar is cosmetic. */
+				}
 			}
 			const warning = quotaAlerts.evaluate(target.accountId, snapshot);
 			if (warning) {
@@ -113,7 +155,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 				}
 			}
 		};
-		const cached = getCachedQuota(quotaOpts);
+		const cached = forceRefresh ? undefined : getCachedQuota(quotaOpts);
 		if (cached) {
 			apply(cached);
 			return;
@@ -135,6 +177,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 				await handle(manager, (args ?? "").trim(), ctx, say, {
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
+					onAccountsChanged: () => registerGentleUsageSources(),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -162,17 +205,22 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
+		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
 	});
 
 	pi.on("model_select", (event, ctx) => {
 		activeUi = ctx.ui;
 		refreshQuotaStatus(ctx, event.model);
+		const p = event.model?.provider;
+		if (p === "agy" || p?.startsWith("agy-")) registerGentleUsageSources(p);
 	});
 
 	pi.on("agent_end", (_event, ctx) => {
 		activeUi = ctx.ui;
-		refreshQuotaStatus(ctx, ctx.model);
+		refreshQuotaStatus(ctx, ctx.model, true, true);
+		const p = ctx.model?.provider;
+		if (p === "agy" || p?.startsWith("agy-")) registerGentleUsageSources(p);
 	});
 
 	// Every shutdown reason replaces this extension runtime. Recycle rather than permanently disposing the pool:
@@ -186,6 +234,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 			/* Status bar is cosmetic. */
 		}
 		activeUi = undefined;
+		activeModel = undefined;
 		quotaAlerts.reset();
 		if (pruneTimer) {
 			clearTimeout(pruneTimer);
@@ -198,6 +247,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	});
 
 	await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
+	registerGentleUsageSources();
 }
 
 function completions(manager: AccountManager, prefix: string): AutocompleteItem[] | null {
@@ -226,6 +276,7 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 export interface HandleCallbacks {
 	onQuotaFetched?: () => void;
 	onReset?: (accountId?: string) => void;
+	onAccountsChanged?: () => void;
 }
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -240,7 +291,7 @@ export async function handle(
 	await manager.load();
 	const need = (): string => {
 		const id = manager.resolve(first);
-		if (!id) throw new Error(first ? `no account "${first}" — /agy-bridge accounts lists them` : `which account? ${USAGE}`);
+		if (!id) throw new Error(first ? `no account "${first}" — /agy-native accounts lists them` : `which account? ${USAGE}`);
 		return id;
 	};
 	const extra = (): string => {
@@ -282,10 +333,11 @@ export async function handle(
 				return;
 			}
 			const account = await manager.add(first, rest[0]?.toLowerCase());
-			say(`pi-agy-bridge: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
+			callbacks?.onAccountsChanged?.();
+			say(`pi-antigravity-native: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
 			if (ctx.hasUI && (await ctx.ui.confirm("Sign in now?", `Open the Google sign-in for "${account.id}" in your browser now?`))) {
 				await runLogin(manager, account.id, ctx, say);
-			} else say(`pi-agy-bridge: sign in with /agy-bridge login ${account.id}`, "info");
+			} else say(`pi-antigravity-native: sign in with /agy-native login ${account.id}`, "info");
 			return;
 		}
 		case "login":
@@ -293,6 +345,7 @@ export async function handle(
 			return;
 		case "use-agy-login":
 			await runAccountAction(manager, need(), "googlelogin", ctx, say);
+			callbacks?.onAccountsChanged?.();
 			return;
 		case "apikey": {
 			const id = need();
@@ -303,20 +356,22 @@ export async function handle(
 		case "alias": {
 			const id = extra();
 			const next = await manager.setAlias(id, rest[0]);
-			say(`pi-agy-bridge: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
+			callbacks?.onAccountsChanged?.();
+			say(`pi-antigravity-native: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
 			return;
 		}
 		case "email": {
 			const id = extra();
 			await manager.setEmail(id, rest[0]);
-			say(`pi-agy-bridge: expected account for ${id}: ${rest[0] ? maskEmail(rest[0]) : "cleared"}`, "info");
+			say(`pi-antigravity-native: expected account for ${id}: ${rest[0] ? maskEmail(rest[0]) : "cleared"}`, "info");
 			return;
 		}
 		case "enable":
 		case "disable": {
 			const id = extra();
 			await manager.setEnabled(id, action.toLowerCase() === "enable");
-			say(`pi-agy-bridge: ${id} ${action.toLowerCase()}d`, "info");
+			callbacks?.onAccountsChanged?.();
+			say(`pi-antigravity-native: ${id} ${action.toLowerCase()}d`, "info");
 			return;
 		}
 		case "remove": {
@@ -324,7 +379,7 @@ export async function handle(
 			if (ctx.hasUI) await promptRemove(manager, id, ctx, say);
 			else {
 				await manager.remove(id, false);
-				say(`pi-agy-bridge: removed account "${id}" (login kept on disk)`, "info");
+				say(`pi-antigravity-native: removed account "${id}" (login kept on disk)`, "info");
 			}
 			return;
 		}
@@ -334,7 +389,7 @@ export async function handle(
 		case "models": {
 			const id = first ? need() : DEFAULT_ACCOUNT;
 			const check = await manager.check(id); // discovery is cached for a minute, so this is cheap when recent
-			if (!check.ok) say(`pi-agy-bridge: ${check.message}`, "error");
+			if (!check.ok) say(`pi-antigravity-native: ${check.message}`, "error");
 			else await runAccountAction(manager, id, "models", ctx, say);
 			return;
 		}
@@ -342,7 +397,7 @@ export async function handle(
 			if (!first || first === "all") {
 				await manager.resetAll();
 				callbacks?.onReset?.();
-				say(first ? "pi-agy-bridge: every agy process reset" : "pi-agy-bridge: agy processes and pooled sessions reset", "info");
+				say(first ? "pi-antigravity-native: every agy process reset" : "pi-antigravity-native: agy processes and pooled sessions reset", "info");
 			} else {
 				const id = need();
 				await runAccountAction(manager, id, "reset", ctx, say);
@@ -378,4 +433,15 @@ export { AccountManager } from "./account-manager.ts";
 export { createAgyProvider } from "./provider.ts";
 export { AgyRuntime } from "./runtime.ts";
 export { makeStreamAgy } from "./stream.ts";
-export { fetchQuota, parseQuotaJson, buildQuotaHeaders, formatQuotaReport, formatQuotaStatus, QuotaAlertTracker } from "./quota.ts";
+export {
+	fetchQuota,
+	parseQuotaJson,
+	buildQuotaHeaders,
+	formatQuotaReport,
+	formatQuotaStatus,
+	QuotaAlertTracker,
+	toGentleUsage,
+	createGentleUsageSource,
+	GENTLE_USAGE_SOURCE_EVENT,
+	GENTLE_USAGE_SOURCE_SCHEMA,
+} from "./quota.ts";

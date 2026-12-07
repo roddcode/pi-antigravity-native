@@ -26,10 +26,15 @@ export function sanitizePath(p: string, home: string = os.homedir()): string {
 	return p;
 }
 
+/** True when running inside Gentle Shell (CLI or GPUI Desktop). */
+export function isGentleShellHost(env: NodeJS.ProcessEnv = process.env): boolean {
+	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
+	return Boolean(env.GENTLE_SHELL || env.GENTLE_SHELL_VERSION) || agentDir.includes(".gentle-shell");
+}
+
 /** Detect the host surface (Pi CLI, Gentle Shell CLI, or Gentle Shell Desktop RPC). */
 export function detectHost(mode?: string, env: NodeJS.ProcessEnv = process.env): string {
-	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
-	const isGentle = Boolean(env.GENTLE_SHELL || env.GENTLE_SHELL_VERSION) || agentDir.includes(".gentle-shell");
+	const isGentle = isGentleShellHost(env);
 	const isRpc = mode === "rpc";
 	if (isGentle && isRpc) return "Gentle Shell Desktop (RPC)";
 	if (isGentle) return `Gentle Shell (${mode ?? "tui"})`;

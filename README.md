@@ -39,7 +39,7 @@ Several Antigravity bridges expose Pi's tools through a local MCP server and kee
 
 Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `thinking_start`, `thinking_delta`, and `thinking_end` events. Image inputs are forwarded as ACP image blocks with SHA-256 digests so warm session reuse stays intact.
 
-When an `agy/*` model is active, the status bar displays cached quota for the active model bucket (for example, `AGY 90% (wk 56%)`) in plain text compatible with both Pi TUI and Gentle Shell Desktop (GPUI/RPC), and notifies once if quota drops to 20% or 0%.
+When an `agy/*` model is active, Gentle Shell (CLI and GPUI Desktop) receives live subscription windows via `gentle-pi:usage-source/v1`, scoped to the active model bucket (`antigravity · gemini` or `antigravity · claude/gpt`) and refreshed after each turn (`0` tokens). In standalone Pi, a plain-text status bar chip (`agy · gemini 90% · 56% week`) serves as fallback, with once-per-threshold warnings at 20% and 0%.
 
 Sessions run with `agy`'s default agent (`agentScript=false`) to avoid the 4x custom-agent quota multiplier introduced in `agy 1.5.17+`. The package has zero runtime npm dependencies (Node 22+ built-ins only) and handles Windows process cleanup (`taskkill.exe`), atomic writes, and PID-checked conversation locks natively.
 

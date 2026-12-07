@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseQuotaJson, selectQuotaGroup, buildQuotaHeaders, formatQuotaReport, formatQuotaStatus, QuotaAlertTracker } from "../src/quota.ts";
-import { detectHost, sanitizePath } from "../src/doctor.ts";
+import {
+	parseQuotaJson,
+	selectQuotaGroup,
+	buildQuotaHeaders,
+	formatQuotaReport,
+	formatQuotaStatus,
+	toGentleUsage,
+	createGentleUsageSource,
+	GENTLE_USAGE_SOURCE_EVENT,
+	GENTLE_USAGE_SOURCE_SCHEMA,
+	QuotaAlertTracker,
+} from "../src/quota.ts";
+import { detectHost, isGentleShellHost, sanitizePath } from "../src/doctor.ts";
 
 const SAMPLE_USAGE_PAYLOAD = JSON.stringify({
 	conversation_id: "",
@@ -73,10 +84,13 @@ test("formatQuotaReport: formats concise human-readable report", () => {
 	assert.ok(text.includes("Claude and GPT models"));
 });
 
-test("doctor helpers: detectHost and sanitizePath redact home paths", () => {
+test("doctor helpers: detectHost, isGentleShellHost and sanitizePath redact home paths", () => {
 	assert.equal(detectHost("rpc", { PI_CODING_AGENT_DIR: "C:\\Users\\Alice\\.gentle-shell\\agent" }), "Gentle Shell Desktop (RPC)");
 	assert.equal(detectHost("tui", { PI_CODING_AGENT_DIR: "C:\\Users\\Alice\\.gentle-shell\\agent" }), "Gentle Shell (tui)");
 	assert.equal(detectHost("rpc", {}), "Pi (RPC)");
+	assert.equal(isGentleShellHost({ PI_CODING_AGENT_DIR: "C:\\Users\\Alice\\.gentle-shell\\agent" }), true);
+	assert.equal(isGentleShellHost({ GENTLE_SHELL: "1" }), true);
+	assert.equal(isGentleShellHost({}), false);
 	assert.equal(sanitizePath("C:\\Users\\Alice\\.pi\\agent\\state", "C:\\Users\\Alice"), "~/.pi/agent/state");
 });
 
@@ -84,13 +98,13 @@ test("formatQuotaStatus: renders plain-text status chip per model bucket without
 	const report = parseQuotaJson(SAMPLE_USAGE_PAYLOAD);
 	const gemini = formatQuotaStatus(report, "gemini-4-neon");
 	assert.ok(gemini);
-	assert.equal(gemini.text, "AGY 90% (wk 56%)");
+	assert.equal(gemini.text, "agy · gemini 90% · 56% week");
 	assert.equal(gemini.severity, "ok");
 	assert.equal(/\x1b\[/.test(gemini.text), false);
 
-	const claude = formatQuotaStatus(report, "claude-opus-5-5", "AGY(work)");
+	const claude = formatQuotaStatus(report, "claude-opus-5-5", "agy(work)");
 	assert.ok(claude);
-	assert.equal(claude.text, "AGY(work) 100% (wk 100%)");
+	assert.equal(claude.text, "agy(work) · claude/gpt 100% · 100% week");
 	assert.equal(claude.severity, "ok");
 });
 
@@ -113,7 +127,7 @@ test("formatQuotaStatus: flags low and exhausted buckets with short reset time",
 	const low = formatQuotaStatus(lowReport, "gemini-4-neon");
 	assert.ok(low);
 	assert.equal(low.severity, "low");
-	assert.equal(low.text, "AGY low 15% (wk 56%)");
+	assert.equal(low.text, "agy · gemini low 15% · 56% week");
 
 	const zeroReport = parseQuotaJson(JSON.stringify({
 		status: "SUCCESS",
@@ -133,7 +147,7 @@ test("formatQuotaStatus: flags low and exhausted buckets with short reset time",
 	const zero = formatQuotaStatus(zeroReport, "gemini-4-neon");
 	assert.ok(zero);
 	assert.equal(zero.severity, "exhausted");
-	assert.equal(zero.text, "AGY 0% (wk 56%) · resets 09:25Z");
+	assert.equal(zero.text, "agy · gemini 0% · 56% week · resets 09:25Z");
 
 	const fiveHourOnly = parseQuotaJson(JSON.stringify({
 		status: "SUCCESS",
@@ -151,7 +165,89 @@ test("formatQuotaStatus: flags low and exhausted buckets with short reset time",
 	}));
 	const compact = formatQuotaStatus(fiveHourOnly, "gemini-4-neon");
 	assert.ok(compact);
-	assert.equal(compact.text, "AGY 84%");
+	assert.equal(compact.text, "agy · gemini 84%");
+});
+
+test("toGentleUsage: maps QuotaReport to gentle-pi.usage-source/v1 with 5h first and usedPercent", () => {
+	const report = parseQuotaJson(SAMPLE_USAGE_PAYLOAD, 1700000000000);
+	const usage = toGentleUsage(report, "agy");
+	assert.equal(usage.provider, "agy");
+	assert.equal(usage.plan, "antigravity");
+	assert.equal(usage.fetchedAt, 1700000000000);
+	assert.equal(usage.limits.length, 2);
+
+	const [gemini, thirdParty] = usage.limits;
+	assert.equal(gemini!.name, "gemini");
+	assert.equal(gemini!.limitReached, false);
+	assert.equal(gemini!.windows.length, 2);
+	assert.equal(gemini!.windows[0]!.label, "5h");
+	assert.equal(gemini!.windows[0]!.usedPercent, 10);
+	assert.equal(gemini!.windows[0]!.windowSeconds, 18_000);
+	assert.equal(gemini!.windows[0]!.resetAt, Date.parse("2026-12-07T09:25:03Z"));
+	assert.equal(gemini!.windows[1]!.label, "week");
+	assert.equal(gemini!.windows[1]!.usedPercent, 44);
+	assert.equal(gemini!.windows[1]!.windowSeconds, 604_800);
+	assert.equal(gemini!.windows[1]!.resetAt, Date.parse("2026-12-12T23:29:22Z"));
+
+	assert.equal(thirdParty!.name, "claude/gpt");
+	assert.equal(thirdParty!.windows[0]!.usedPercent, 0);
+	assert.equal(thirdParty!.windows[0]!.resetAt, null);
+
+	// When an active model is known, scope to its bucket so GPUI shows only the active model's limits.
+	const claudeOnly = toGentleUsage(report, "agy-work", "claude-opus-5-5");
+	assert.equal(claudeOnly.provider, "agy-work");
+	assert.equal(claudeOnly.plan, "antigravity · claude/gpt");
+	assert.equal(claudeOnly.limits.length, 1);
+	assert.equal(claudeOnly.limits[0]!.name, "claude/gpt");
+	const geminiOnly = toGentleUsage(report, "agy", "gemini-4-neon");
+	assert.equal(geminiOnly.plan, "antigravity · gemini");
+	assert.equal(geminiOnly.limits.length, 1);
+	assert.equal(geminiOnly.limits[0]!.name, "gemini");
+});
+
+test("toGentleUsage: sets limitReached when any active bucket hits 0 remaining", () => {
+	const report = parseQuotaJson(JSON.stringify({
+		status: "SUCCESS",
+		command: {
+			name: "usage",
+			data: {
+				groups: [{
+					name: "Gemini Models",
+					buckets: [
+						{ id: "g-5h", name: "5h", window: "5h", remaining_fraction: 0, reset_time: "2026-12-07T09:25:03Z" },
+						{ id: "g-wk", name: "weekly", window: "weekly", remaining_fraction: 0.4, reset_time: "2026-12-12T23:29:22Z" },
+					],
+				}],
+			},
+		},
+	}), 9999);
+	const usage = toGentleUsage(report, "agy");
+	assert.equal(usage.limits[0]!.limitReached, true);
+	assert.equal(usage.limits[0]!.windows[0]!.usedPercent, 100);
+});
+
+test("createGentleUsageSource: builds a valid gentle-pi:usage-source/v1 descriptor", async () => {
+	assert.equal(GENTLE_USAGE_SOURCE_EVENT, "gentle-pi:usage-source/v1");
+	assert.equal(GENTLE_USAGE_SOURCE_SCHEMA, "gentle-pi.usage-source/v1");
+	const report = parseQuotaJson(SAMPLE_USAGE_PAYLOAD, 5000);
+	const source = createGentleUsageSource({
+		provider: "agy",
+		loadReport: async () => report,
+		getActiveModelId: () => "gemini-4-neon",
+	});
+	assert.equal(source.schema, GENTLE_USAGE_SOURCE_SCHEMA);
+	assert.equal(source.provider, "agy");
+	const result = await source.fetch(undefined, fetch, 6000);
+	assert.ok(result);
+	assert.equal(result.provider, "agy");
+	assert.equal(result.limits[0]!.name, "gemini");
+
+	// Fetch errors return undefined rather than throwing into Gentle Shell's refresh loop.
+	const failing = createGentleUsageSource({
+		provider: "agy",
+		loadReport: async () => { throw new Error("offline"); },
+	});
+	assert.equal(await failing.fetch(undefined, fetch, 6000), undefined);
 });
 
 test("QuotaAlertTracker: warns once per downward threshold transition and resets on recovery or explicit reset", () => {
