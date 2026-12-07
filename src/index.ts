@@ -1,0 +1,254 @@
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { AccountManager } from "./account-manager.ts";
+import { DEFAULT_ACCOUNT, maskEmail } from "./accounts.ts";
+import { describeError } from "./errors.ts";
+import { pruneIfDue } from "./prune.ts";
+import { AgyRuntime } from "./runtime.ts";
+import {
+	doctorText,
+	emailOf,
+	promptAdd,
+	promptApiKey,
+	promptRemove,
+	runAccountAction,
+	runLogin,
+	runMenu,
+	stateOf,
+	statusText,
+	type Notify,
+} from "./ui/menu.ts";
+
+const COMMANDS: readonly AutocompleteItem[] = [
+	{ value: "menu", label: "menu", description: "Open the accounts & settings overlay" },
+	{ value: "status", label: "status", description: "One line per account: process, sessions, sign-in state" },
+	{ value: "accounts", label: "accounts", description: "List accounts, providers and recorded emails" },
+	{ value: "add", label: "add <id> [alias]", description: "Add an Antigravity account and sign it in" },
+	{ value: "login", label: "login <id>", description: "Sign an extra account in (or switch its Google account)" },
+	{ value: "apikey", label: "apikey <id>", description: "Set an account's Gemini API key (used instead of its Google login), or clear it" },
+	{ value: "use-agy-login", label: "use-agy-login <id>", description: "Remove an account's API key and go back to its agy Google login" },
+	{ value: "alias", label: "alias <id> [alias]", description: "Set or clear an account's alias (provider agy-<alias>)" },
+	{ value: "email", label: "email <id> [email]", description: "Set or clear the expected Google account by hand" },
+	{ value: "enable", label: "enable <id>", description: "Register a disabled account's provider again" },
+	{ value: "disable", label: "disable <id>", description: "Hide an account's models and stop its process" },
+	{ value: "remove", label: "remove <id>", description: "Forget an account (asks before deleting its saved login)" },
+	{ value: "check", label: "check [id]", description: "Start an account once and list its models (no quota)" },
+	{ value: "models", label: "models [id]", description: "List the models an account offers" },
+	{ value: "reset", label: "reset [id|all]", description: "Stop agy process(es) and forget pooled sessions" },
+	{ value: "doctor", label: "doctor [id]", description: "Handshake, compatibility and model report" },
+	{ value: "help", label: "help", description: "Show the command list" },
+];
+
+const USAGE = `Usage: /agy-bridge [${COMMANDS.map((command) => command.label).join(" | ")}]`;
+
+export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void> {
+	// Nothing is started here: each account's `agy acp` process is created on first use, so loading this extension
+	// costs no processes. Register default provider, command and handlers synchronously, then await disk load so
+	// extra accounts (`agy-<alias>`) and default API-key mode are ready before pi flushes providers or lists models.
+	const runtime = new AgyRuntime();
+	const manager = new AccountManager({ host: pi, defaultRuntime: runtime });
+	manager.registerDefault();
+
+	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
+
+	pi.registerCommand("agy-bridge", {
+		description: "pi-agy-bridge: accounts & settings menu, status, doctor, account management (Antigravity via agy acp)",
+		getArgumentCompletions: (prefix) => completions(manager, prefix),
+		handler: async (args, ctx) => {
+			const say: Notify = (message, level) => ctx.ui.notify(message, level);
+			try {
+				await handle(manager, (args ?? "").trim(), ctx, say);
+			} catch (error) {
+				say(`pi-agy-bridge: ${describeError(error)}`, "error");
+			}
+		},
+	});
+
+	let pruneScheduled = false;
+	let pruneTimer: NodeJS.Timeout | undefined;
+	pi.on("session_start", async (_event, ctx) => {
+		notify = (message, level) => ctx.ui.notify(message, level);
+		// Housekeeping off the start path: a minute later, at most every few hours across all pi processes.
+		if (!pruneScheduled) {
+			pruneScheduled = true;
+			pruneTimer = setTimeout(() => {
+				pruneTimer = undefined;
+				void pruneIfDue(runtime.config.home, runtime.config.keepMs, runtime.trace);
+			}, 60_000);
+			pruneTimer.unref();
+		}
+		const toUi = (message: string, level: "info" | "warning" | "error") => notify(message, level);
+		runtime.onNotice = toUi;
+		manager.onNotice = toUi;
+		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
+		manager.notice = toUi;
+		for (const warning of manager.warnings) notify(`pi-agy-bridge: ${warning}`, "warning");
+	});
+
+	// Every shutdown reason replaces this extension runtime. Recycle rather than permanently disposing the pool:
+	// a background caller (for example pi-advisor's retry) can finish against the outgoing ModelRuntime and must
+	// not hit a terminal shutdown latch. Hooks stay detached; a late process is bounded by the normal idle reaper.
+	pi.on("session_shutdown", async () => {
+		if (pruneTimer) {
+			clearTimeout(pruneTimer);
+			pruneTimer = undefined;
+		}
+		runtime.onNotice = undefined;
+		manager.onNotice = undefined;
+		manager.notice = undefined;
+		await manager.recycle();
+	});
+
+	await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
+}
+
+function completions(manager: AccountManager, prefix: string): AutocompleteItem[] | null {
+	const text = prefix.trimStart().toLowerCase();
+	const parts = text.split(/\s+/);
+	if (parts.length <= 1) {
+		const matches = COMMANDS.filter((command) => command.value.startsWith(parts[0] ?? ""));
+		return matches.length ? [...matches] : null;
+	}
+	const sub = parts[0];
+	if (parts.length > 2) return null; // the account is the only argument that completes
+	if (!["login", "alias", "email", "enable", "disable", "remove", "check", "models", "reset", "doctor", "apikey", "use-agy-login"].includes(sub)) return null;
+	const typed = parts[1] ?? "";
+	const ids = [
+		...(["check", "models", "reset", "doctor", "apikey", "use-agy-login"].includes(sub) ? [{ id: DEFAULT_ACCOUNT, note: "agy (default)" }] : []),
+		...(sub === "reset" ? [{ id: "all", note: "every account" }] : []),
+		...manager.accounts.map((account) => ({
+			id: account.id,
+			alias: account.alias,
+			note: `agy-${account.alias ?? account.id}${account.email ? ` · ${maskEmail(account.email)}` : ""}`,
+		})),
+	].filter((entry) => entry.id.startsWith(typed) || ("alias" in entry && entry.alias?.startsWith(typed)));
+	return ids.length ? ids.map((entry) => ({ value: `${sub} ${entry.id}`, label: entry.id, description: entry.note })) : null;
+}
+
+/** One `/agy-bridge` invocation. Every branch calls the same function the menu uses. */
+export async function handle(manager: AccountManager, args: string, ctx: ExtensionCommandContext, say: Notify): Promise<void> {
+	const [action = "", first, ...rest] = args.split(/\s+/).filter(Boolean);
+	await manager.load();
+	const need = (): string => {
+		const id = manager.resolve(first);
+		if (!id) throw new Error(first ? `no account "${first}" — /agy-bridge accounts lists them` : `which account? ${USAGE}`);
+		return id;
+	};
+	const extra = (): string => {
+		const id = need();
+		if (id === DEFAULT_ACCOUNT) throw new Error("the default account cannot be changed here; it uses agy's own login");
+		return id;
+	};
+	switch (action.toLowerCase()) {
+		case "":
+			if (ctx.mode === "tui") await runMenu({ manager, notify: say }, ctx);
+			else say(await statusText(manager), "info");
+			return;
+		case "menu":
+		case "settings":
+			await runMenu({ manager, notify: say }, ctx);
+			return;
+		case "status":
+			say(await statusText(manager), "info");
+			return;
+		case "accounts": {
+			const views = await manager.views();
+			say(
+				views
+					.map((view) => {
+						// Same state and email the menu shows; a failed identity check shows the expected account, not the wrong one.
+						const failed = view.identity !== undefined && !view.identity.ok;
+						const email = failed ? view.account.email : emailOf(view);
+						const state = stateOf(view).text;
+						return `${(view.isDefault ? "agy" : view.provider).padEnd(18)} ${view.account.id.padEnd(10)} ${email ? maskEmail(email) : view.isDefault ? "agy's own login" : "-"}  ${state}${view.account.fromEnv ? " (PI_AGY_ACCOUNTS)" : ""}`;
+					})
+					.join("\n"),
+				"info",
+			);
+			return;
+		}
+		case "add": {
+			if (!first) {
+				await promptAdd(manager, ctx, say);
+				return;
+			}
+			const account = await manager.add(first, rest[0]?.toLowerCase());
+			say(`pi-agy-bridge: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
+			if (ctx.hasUI && (await ctx.ui.confirm("Sign in now?", `Open the Google sign-in for "${account.id}" in your browser now?`))) {
+				await runLogin(manager, account.id, ctx, say);
+			} else say(`pi-agy-bridge: sign in with /agy-bridge login ${account.id}`, "info");
+			return;
+		}
+		case "login":
+			await runLogin(manager, extra(), ctx, say);
+			return;
+		case "use-agy-login":
+			await runAccountAction(manager, need(), "googlelogin", ctx, say);
+			return;
+		case "apikey": {
+			const id = need();
+			if (!ctx.hasUI) throw new Error("setting an API key needs the interactive UI (the key is never taken from the command line)");
+			await promptApiKey(manager, id, ctx, say);
+			return;
+		}
+		case "alias": {
+			const id = extra();
+			const next = await manager.setAlias(id, rest[0]);
+			say(`pi-agy-bridge: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
+			return;
+		}
+		case "email": {
+			const id = extra();
+			await manager.setEmail(id, rest[0]);
+			say(`pi-agy-bridge: expected account for ${id}: ${rest[0] ? maskEmail(rest[0]) : "cleared"}`, "info");
+			return;
+		}
+		case "enable":
+		case "disable": {
+			const id = extra();
+			await manager.setEnabled(id, action.toLowerCase() === "enable");
+			say(`pi-agy-bridge: ${id} ${action.toLowerCase()}d`, "info");
+			return;
+		}
+		case "remove": {
+			const id = extra();
+			if (ctx.hasUI) await promptRemove(manager, id, ctx, say);
+			else {
+				await manager.remove(id, false);
+				say(`pi-agy-bridge: removed account "${id}" (login kept on disk)`, "info");
+			}
+			return;
+		}
+		case "check":
+			await runAccountAction(manager, first ? need() : DEFAULT_ACCOUNT, "check", ctx, say);
+			return;
+		case "models": {
+			const id = first ? need() : DEFAULT_ACCOUNT;
+			const check = await manager.check(id); // discovery is cached for a minute, so this is cheap when recent
+			if (!check.ok) say(`pi-agy-bridge: ${check.message}`, "error");
+			else await runAccountAction(manager, id, "models", ctx, say);
+			return;
+		}
+		case "reset":
+			if (!first || first === "all") {
+				await manager.resetAll();
+				say(first ? "pi-agy-bridge: every agy process reset" : "pi-agy-bridge: agy processes and pooled sessions reset", "info");
+			} else await runAccountAction(manager, need(), "reset", ctx, say);
+			return;
+		case "doctor": {
+			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT);
+			say(report.text, report.ok ? "info" : "error");
+			return;
+		}
+		case "help":
+			say(`${USAGE}\n${COMMANDS.map((command) => `  ${command.label.padEnd(20)} ${command.description}`).join("\n")}`, "info");
+			return;
+		default:
+			say(USAGE, "warning");
+	}
+}
+
+export { AccountManager } from "./account-manager.ts";
+export { createAgyProvider } from "./provider.ts";
+export { AgyRuntime } from "./runtime.ts";
+export { makeStreamAgy } from "./stream.ts";

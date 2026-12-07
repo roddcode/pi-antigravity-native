@@ -1,0 +1,284 @@
+// One `agy acp` child process speaking newline-delimited JSON-RPC (ACP) over stdio.
+//
+// Responsibilities: spawn and tear down the child (our PID only, identity-checked), run the handshake and
+// session calls, route `session/update` notifications to the listener of their session, answer the agent's
+// requests with a deny-everything policy (this provider exposes no native tool; any permission request means
+// something unexpected tried to act), and turn process death into rejected requests with a useful message.
+// Nothing here knows about pi; stream.ts and session-pool.ts build on it.
+
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { join } from "node:path";
+import { JsonRpcSession } from "./jsonrpc.ts";
+import { terminateProcessTree, trackSpawnedIdentity } from "./process-tree.ts";
+import type {
+	AcpContentBlock,
+	AcpInitializeResult,
+	AcpNewSessionResult,
+	AcpPermissionOption,
+	AcpPromptResult,
+	AcpUpdate,
+} from "./types.ts";
+
+export interface AcpProcessOptions {
+	command: string;
+	args: string[];
+	cwd: string;
+	env?: NodeJS.ProcessEnv;
+	/** Default timeout for control calls (initialize, session/new, set_config_option, session/close). */
+	controlTimeoutMs: number;
+	/** Called for stderr chunks (bounded tail is kept regardless). */
+	onStderr?: (chunk: string) => void;
+}
+
+export type UpdateListener = (update: AcpUpdate) => void;
+
+export interface ExitInfo {
+	code: number | null;
+	signal: NodeJS.Signals | null;
+	spawnError?: string;
+}
+
+/** Synthetic update emitted when the agent asks for a permission (we always refuse). */
+export const PERMISSION_DENIED_UPDATE = "pi_agy_permission_denied";
+
+const STDERR_TAIL_BYTES = 8 * 1024;
+
+// Safety net for an abrupt pi exit: children still alive when this process exits are killed synchronously (the
+// async tree kill cannot finish inside an `exit` handler). Normal shutdown goes through dispose().
+const liveChildren = new Set<ChildProcess>();
+let exitHookInstalled = false;
+
+function getTaskkillPath(): string {
+	return join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+}
+
+function killLiveChildrenSync(): void {
+	for (const child of liveChildren) {
+		if (child.pid === undefined) continue;
+		if (process.platform !== "win32" && (child.exitCode !== null || child.signalCode !== null)) continue;
+		try {
+			if (process.platform === "win32") {
+				spawnSync(getTaskkillPath(), ["/PID", String(child.pid), "/T", "/F"], {
+					stdio: "ignore",
+					windowsHide: true,
+					timeout: 3_000,
+				});
+			} else {
+				child.kill("SIGKILL");
+			}
+		} catch {
+			// Nothing more can be done while exiting.
+		}
+	}
+}
+
+function trackLive(child: ChildProcess): void {
+	liveChildren.add(child);
+	child.once("close", () => liveChildren.delete(child));
+	child.once("error", () => liveChildren.delete(child));
+	if (!exitHookInstalled) {
+		exitHookInstalled = true;
+		process.once("exit", killLiveChildrenSync);
+	}
+}
+
+export class AcpProcess {
+	readonly child: ChildProcess;
+	readonly exited: Promise<ExitInfo>;
+	#rpc: JsonRpcSession;
+	#options: AcpProcessOptions;
+	#listeners = new Map<string, UpdateListener>();
+	#stderrTail = "";
+	#exit: ExitInfo | undefined;
+	#lastError: string | undefined;
+
+	private constructor(options: AcpProcessOptions) {
+		this.#options = options;
+		this.child = spawn(options.command, options.args, {
+			cwd: options.cwd,
+			env: options.env ?? process.env,
+			stdio: ["pipe", "pipe", "pipe"],
+			windowsHide: true,
+		});
+		trackSpawnedIdentity(this.child, options.command);
+		trackLive(this.child);
+		this.#rpc = new JsonRpcSession({
+			send: (frame) => this.#write(frame),
+			defaultTimeoutMs: options.controlTimeoutMs,
+			onRequest: (method, params) => this.#onRequest(method, params),
+			onNotification: (method, params) => this.#onNotification(method, params),
+			onParseError: (line) => {
+				this.#lastError = `unparseable ACP line: ${line}`;
+			},
+			onOverflow: (detail) => {
+				this.#lastError = detail;
+				void this.dispose();
+			},
+		});
+		this.exited = new Promise<ExitInfo>((resolve) => {
+			const finish = (info: ExitInfo): void => {
+				if (this.#exit) return;
+				this.#exit = info;
+				this.#rpc.abortAll(this.#describeExit(info));
+				resolve(info);
+			};
+			this.child.once("exit", (code, signal) => finish({ code, signal }));
+			this.child.once("error", (error) => finish({ code: null, signal: null, spawnError: error.message }));
+		});
+		this.child.stdout?.setEncoding("utf8");
+		this.child.stdout?.on("data", (chunk: string) => this.#rpc.feed(chunk));
+		this.child.stderr?.setEncoding("utf8");
+		this.child.stderr?.on("data", (chunk: string) => {
+			this.#stderrTail = (this.#stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
+			options.onStderr?.(chunk);
+		});
+		// A write after the child died raises EPIPE on stdin; the exit handler already reports the real cause.
+		this.child.stdin?.on("error", (error) => {
+			this.#lastError = `agy stdin: ${error.message}`;
+		});
+	}
+
+	static start(options: AcpProcessOptions): AcpProcess {
+		return new AcpProcess(options);
+	}
+
+	get alive(): boolean {
+		return this.#exit === undefined;
+	}
+
+	get stderrTail(): string {
+		return this.#stderrTail;
+	}
+
+	get lastError(): string | undefined {
+		return this.#lastError;
+	}
+
+	#describeExit(info: ExitInfo): string {
+		if (info.spawnError) return `could not start agy: ${info.spawnError}`;
+		const tail = this.#stderrTail.trim().split(/\r?\n/).slice(-3).join(" | ");
+		const how = info.signal ? `signal ${info.signal}` : `code ${info.code}`;
+		return `agy acp exited (${how})${tail ? `: ${tail}` : ""}`;
+	}
+
+	#write(frame: string): void {
+		const stdin = this.child.stdin;
+		if (!stdin || stdin.destroyed || !stdin.writable) return;
+		stdin.write(`${frame}\n`);
+	}
+
+	#notify(method: string, params: unknown): void {
+		this.#write(JSON.stringify({ jsonrpc: "2.0", method, params }));
+	}
+
+	#onNotification(method: string, params: unknown): void {
+		if (method !== "session/update" || typeof params !== "object" || params === null) return;
+		const { sessionId, update } = params as { sessionId?: unknown; update?: unknown };
+		if (typeof sessionId !== "string" || typeof update !== "object" || update === null) return;
+		const listener = this.#listeners.get(sessionId);
+		if (!listener) return;
+		try {
+			listener(update as AcpUpdate);
+		} catch (error) {
+			this.#lastError = `update listener failed: ${error instanceof Error ? error.message : String(error)}`;
+		}
+	}
+
+	async #onRequest(method: string, params: unknown): Promise<unknown> {
+		if (method !== "session/request_permission") {
+			throw new Error(`pi-agy-bridge does not implement ${method}`);
+		}
+		const p = (params ?? {}) as { sessionId?: unknown; toolCall?: unknown; options?: AcpPermissionOption[] };
+		const options = Array.isArray(p.options) ? p.options : [];
+		const reject = options.find((o) => o.kind === "reject_once") ?? options.find((o) => String(o.kind).startsWith("reject"));
+		if (typeof p.sessionId === "string") {
+			this.#onNotification("session/update", {
+				sessionId: p.sessionId,
+				update: { sessionUpdate: PERMISSION_DENIED_UPDATE, toolCall: p.toolCall },
+			});
+		}
+		return { outcome: reject?.optionId ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" } };
+	}
+
+	async initialize(): Promise<AcpInitializeResult> {
+		const result = await this.#rpc.request("initialize", {
+			protocolVersion: 1,
+			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+			clientInfo: { name: "pi-agy-bridge", title: "pi-agy-bridge", version: "0.5.3" },
+		});
+		return (result ?? {}) as AcpInitializeResult;
+	}
+
+	/** Select an advertised auth method (`gemini-api-key` reads GEMINI_API_KEY from agy's environment; verified on agy
+	 *  1.5.17). agy caches the method in its gemini dir, so a dir must only ever serve one method. */
+	async authenticate(methodId: string): Promise<void> {
+		await this.#rpc.request("authenticate", { methodId });
+	}
+
+	/** Reopen a conversation agy already holds (its own store) without replaying it. Verified on agy 1.5.17: works in a
+	 *  new process, after session/close, and keeps the session's appended system prompt; an unknown id fails with
+	 *  "Failed to read session". The result has the same shape as session/new. */
+	async resumeSession(params: { sessionId: string; cwd: string }): Promise<AcpNewSessionResult> {
+		const result = (await this.#rpc.request("session/resume", { sessionId: params.sessionId, cwd: params.cwd, mcpServers: [] })) as
+			| AcpNewSessionResult
+			| undefined;
+		return { ...(result ?? {}), sessionId: params.sessionId };
+	}
+
+	/** Create a session. `systemPromptAppend` rides `_meta.antigravity.systemPrompt.append` (verified on agy 1.5.3 and 1.5.8).
+	 *  (0.4.6 also sent `disableBuiltInTools`; no measurable effect on 1.5.19/1.5.20, dropped in 0.5.0.) */
+	async newSession(params: { cwd: string; systemPromptAppend?: string }): Promise<AcpNewSessionResult> {
+		const body: Record<string, unknown> = { cwd: params.cwd, mcpServers: [] };
+		if (params.systemPromptAppend) body._meta = { antigravity: { systemPrompt: { append: params.systemPromptAppend } } };
+		const result = (await this.#rpc.request("session/new", body)) as AcpNewSessionResult | undefined;
+		if (!result || typeof result.sessionId !== "string") throw new Error("agy acp: session/new returned no sessionId");
+		return result;
+	}
+
+	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+		await this.#rpc.request("session/set_config_option", { sessionId, configId, value });
+	}
+
+	/** Route this session's `session/update` notifications to `listener` until the returned disposer is called. */
+	listen(sessionId: string, listener: UpdateListener): () => void {
+		this.#listeners.set(sessionId, listener);
+		return () => {
+			if (this.#listeners.get(sessionId) === listener) this.#listeners.delete(sessionId);
+		};
+	}
+
+	/** Send one prompt turn. No timeout here: the caller owns the silence guard and cancellation. */
+	async prompt(sessionId: string, prompt: AcpContentBlock[]): Promise<AcpPromptResult> {
+		const result = (await this.#rpc.request("session/prompt", { sessionId, prompt }, 0)) as AcpPromptResult | undefined;
+		if (!result || typeof result.stopReason !== "string") throw new Error("agy acp: session/prompt returned no stopReason");
+		return result;
+	}
+
+	cancel(sessionId: string): void {
+		this.#notify("session/cancel", { sessionId });
+	}
+
+	async closeSession(sessionId: string): Promise<void> {
+		this.#listeners.delete(sessionId);
+		try {
+			await this.#rpc.request("session/close", { sessionId });
+		} catch (error) {
+			// session/close is optional (capability); a dead process also lands here.
+			this.#lastError = `session/close: ${error instanceof Error ? error.message : String(error)}`;
+		}
+	}
+
+	/** Tear the process down (our PID only). Safe to call repeatedly. */
+	async dispose(): Promise<void> {
+		this.#rpc.abortAll("pi-agy-bridge disposed the agy process");
+		this.#listeners.clear();
+		try {
+			if (this.alive) await terminateProcessTree(this.child);
+		} finally {
+			this.child.stdin?.destroy();
+			this.child.stdout?.destroy();
+			this.child.stderr?.destroy();
+		}
+		await Promise.race([this.exited, new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]);
+	}
+}

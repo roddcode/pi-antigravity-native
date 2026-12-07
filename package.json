@@ -1,0 +1,80 @@
+{
+  "name": "@roddcode/pi-antigravity-native",
+  "version": "0.1.0-dev.0",
+  "description": "Google Antigravity ACP bridge for Pi Coding Agent and Gentle Shell. Native tools, reasoning streaming and session management.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "antigravity",
+    "antigravity-bridge",
+    "antigravity-provider",
+    "agy",
+    "acp",
+    "agent-client-protocol",
+    "gentle-shell",
+    "gentle-pi",
+    "gemini",
+    "claude",
+    "ai-agents"
+  ],
+  "files": [
+    "src",
+    "compat",
+    "!**/__pycache__",
+    "docs",
+    "README.md",
+    "ARCHITECTURE.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.ts",
+    "check": "tsc --noEmit",
+    "compat:probe": "node compat/probe-cli.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0",
+    "@types/node": "^22.19.0",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "author": {
+    "name": "Alejandro Alvarado",
+    "url": "https://github.com/roddcode"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/roddcode/pi-antigravity-native.git"
+  },
+  "homepage": "https://github.com/roddcode/pi-antigravity-native#readme",
+  "bugs": {
+    "url": "https://github.com/roddcode/pi-antigravity-native/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "pnpm": {
+    "ignoredBuiltDependencies": [
+      "protobufjs"
+    ]
+  }
+}

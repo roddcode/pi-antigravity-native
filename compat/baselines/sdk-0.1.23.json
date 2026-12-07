@@ -1,0 +1,4317 @@
+{
+ "contract": {
+  "enums": {
+   "AgentBehavior": [
+    [
+     "AGENT_BEHAVIOR_UNSPECIFIED",
+     0
+    ],
+    [
+     "AGENT_BEHAVIOR_AUTONOMOUS",
+     1
+    ],
+    [
+     "AGENT_BEHAVIOR_INTERACTIVE",
+     2
+    ],
+    [
+     "AGENT_BEHAVIOR_MINIMAL",
+     3
+    ]
+   ],
+   "LifecycleHook": [
+    [
+     "LIFECYCLE_HOOK_UNSPECIFIED",
+     0
+    ],
+    [
+     "LIFECYCLE_HOOK_ON_SESSION_START",
+     1
+    ],
+    [
+     "LIFECYCLE_HOOK_ON_SESSION_END",
+     2
+    ],
+    [
+     "LIFECYCLE_HOOK_PRE_TURN",
+     3
+    ],
+    [
+     "LIFECYCLE_HOOK_POST_TURN",
+     4
+    ],
+    [
+     "LIFECYCLE_HOOK_PRE_TOOL",
+     5
+    ],
+    [
+     "LIFECYCLE_HOOK_POST_TOOL",
+     6
+    ],
+    [
+     "LIFECYCLE_HOOK_ON_TOOL_ERROR",
+     7
+    ],
+    [
+     "LIFECYCLE_HOOK_ON_COMPACTION",
+     8
+    ],
+    [
+     "LIFECYCLE_HOOK_STOP",
+     9
+    ]
+   ],
+   "Modality": [
+    [
+     "MODALITY_UNSPECIFIED",
+     0
+    ],
+    [
+     "TEXT",
+     1
+    ],
+    [
+     "IMAGE",
+     2
+    ],
+    [
+     "VIDEO",
+     3
+    ],
+    [
+     "AUDIO",
+     4
+    ],
+    [
+     "DOCUMENT",
+     5
+    ]
+   ],
+   "ModelType": [
+    [
+     "MODEL_TYPE_UNSPECIFIED",
+     0
+    ],
+    [
+     "MODEL_TYPE_TEXT",
+     1
+    ],
+    [
+     "MODEL_TYPE_IMAGE",
+     2
+    ]
+   ],
+   "PolicyDecision": [
+    [
+     "POLICY_DECISION_UNSPECIFIED",
+     0
+    ],
+    [
+     "POLICY_DECISION_ALLOW",
+     1
+    ],
+    [
+     "POLICY_DECISION_DENY",
+     2
+    ],
+    [
+     "POLICY_DECISION_ASK_USER",
+     3
+    ]
+   ],
+   "PolicyEvaluationOutcome": [
+    [
+     "POLICY_EVALUATION_OUTCOME_UNSPECIFIED",
+     0
+    ],
+    [
+     "POLICY_EVALUATION_OUTCOME_ALLOW",
+     1
+    ],
+    [
+     "POLICY_EVALUATION_OUTCOME_DENY",
+     2
+    ],
+    [
+     "POLICY_EVALUATION_OUTCOME_NO_MATCH",
+     3
+    ]
+   ],
+   "ToolExecutionMode": [
+    [
+     "TOOL_EXECUTION_MODE_UNSPECIFIED",
+     0
+    ],
+    [
+     "TOOL_EXECUTION_MODE_SYNC",
+     1
+    ],
+    [
+     "TOOL_EXECUTION_MODE_ASYNC",
+     2
+    ]
+   ]
+  },
+  "messages": {
+   "ActionCompaction": {
+    "fields": [],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionCreateFile": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "file_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "contents",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionCustomTool": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "ToolCall",
+      "n": 1,
+      "name": "tool_call",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ToolResponse",
+      "n": 2,
+      "name": "tool_response",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionEditFile": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "file_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "DiffBlock",
+      "n": 2,
+      "name": "diff_block",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionError": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "http_code",
+      "repeated": false,
+      "type": 13
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionFindFile": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "directory_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "query",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "output",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionFinish": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "output_string",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionGenerateImage": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "prompt",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "image_paths",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "image_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "aspect_ratio",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "output_path",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionInvokeSubagent": {
+    "fields": [],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionListDirectory": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "directory_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Result",
+      "n": 2,
+      "name": "results",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionMcpTool": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "server_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "tool_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "arguments_json",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionReadUrlContent": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "url",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "title",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "summary",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "content_path",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionRunCommand": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "command_line",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "working_dir",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "exit_code",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "combined_output",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionRunWorkflow": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "script_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "description",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "output",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "script",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionSearchDirectory": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "directory_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "query",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "num_results",
+      "repeated": false,
+      "type": 5
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionSearchWeb": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "query",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "domain",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "summary",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ActionSkillLookup": {
+    "fields": [
+     {
+      "enum": "Operation",
+      "message": null,
+      "n": 1,
+      "name": "operation",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "requested_skill_names",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "resolved_skill_names",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {
+     "Operation": [
+      "OPERATION_UNSPECIFIED",
+      "OPERATION_LIST_SKILLS",
+      "OPERATION_LOOKUP_SKILLS",
+      "OPERATION_GET_SKILL_RESOURCES"
+     ]
+    },
+    "oneofs": {}
+   },
+   "ActionViewFile": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "file_path",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "start_line",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "end_line",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "content_offset",
+      "repeated": false,
+      "type": 5
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "AppendedSystemInstructions": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "custom_identity",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Section",
+      "n": 2,
+      "name": "appended_sections",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "AutoPolicyConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "model",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "BudgetConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "max_model_calls",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "max_tool_calls",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "max_input_tokens",
+      "repeated": false,
+      "type": 3
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "max_output_tokens",
+      "repeated": false,
+      "type": 3
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "max_total_tokens",
+      "repeated": false,
+      "type": 3
+     },
+     {
+      "enum": "BudgetScope",
+      "message": null,
+      "n": 6,
+      "name": "scope",
+      "repeated": false,
+      "type": 14
+     }
+    ],
+    "nested_enums": {
+     "BudgetScope": [
+      "BUDGET_SCOPE_UNSPECIFIED",
+      "BUDGET_SCOPE_LIFETIME",
+      "BUDGET_SCOPE_FORWARD_LOOKING"
+     ]
+    },
+    "oneofs": {}
+   },
+   "CallHookRequest": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "request_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "PreTurnArgs",
+      "n": 3,
+      "name": "pre_turn_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PostTurnArgs",
+      "n": 4,
+      "name": "post_turn_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PreToolArgs",
+      "n": 5,
+      "name": "pre_tool_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PostToolArgs",
+      "n": 6,
+      "name": "post_tool_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": "LifecycleHook",
+      "message": null,
+      "n": 7,
+      "name": "type",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "OnToolErrorArgs",
+      "n": 8,
+      "name": "on_tool_error_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "OnCompactionArgs",
+      "n": 9,
+      "name": "on_compaction_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "StopArgs",
+      "n": 10,
+      "name": "stop_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 11,
+      "name": "client_id",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "args": [
+      "pre_turn_args",
+      "post_turn_args",
+      "pre_tool_args",
+      "post_tool_args",
+      "on_tool_error_args",
+      "on_compaction_args",
+      "stop_args"
+     ]
+    }
+   },
+   "CallHookResponse": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "request_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "PreTurnResult",
+      "n": 2,
+      "name": "pre_turn_result",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PreToolResult",
+      "n": 3,
+      "name": "pre_tool_result",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "EmptyResult",
+      "n": 4,
+      "name": "empty_result",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "OnToolErrorResult",
+      "n": 6,
+      "name": "on_tool_error_result",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "StopResult",
+      "n": 7,
+      "name": "stop_result",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "result": [
+      "pre_turn_result",
+      "pre_tool_result",
+      "empty_result",
+      "error_message",
+      "on_tool_error_result",
+      "stop_result"
+     ]
+    }
+   },
+   "ClientInfo": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "language",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "version",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "language_version",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "os",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "os_version",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "CompactionConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "token_threshold",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "checkpoint_interval_tokens",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "max_context_tokens",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "summary_prompt_override",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "use_model_reported_token_count",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "include_last_user_message",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "CustomAgent": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "description",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "SystemInstructions",
+      "n": 3,
+      "name": "system_instructions",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "HarnessSideTools",
+      "n": 4,
+      "name": "harness_side_tools",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "Tool",
+      "n": 5,
+      "name": "tools",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SubagentSkillsConfig",
+      "n": 6,
+      "name": "skills_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": "AgentBehavior",
+      "message": null,
+      "n": 7,
+      "name": "agent_behavior",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "ModelConfig",
+      "n": 10,
+      "name": "model",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "CustomEndpoint": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "backend_type",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "config_json",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "CustomSystemInstructions": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "Part",
+      "n": 1,
+      "name": "part",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "EmptyResult": {
+    "fields": [],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "FileEditToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "FilesystemWorkspace": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "directory",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "FindToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "GeminiAPIEndpoint": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "base_url",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "HttpHeadersEntry",
+      "n": 2,
+      "name": "http_headers",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "api_key",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "GeminiModelOptions",
+      "n": 4,
+      "name": "options",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "GeminiModelOptions": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "thinking_level",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "service_tier",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "max_output_tokens",
+      "repeated": false,
+      "type": 5
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "GemmaEndpoint": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "base_url",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "GenerateImageToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "GrepSearchToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "HarnessConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "cascade_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "SystemInstructions",
+      "n": 4,
+      "name": "system_instructions",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "Tool",
+      "n": 5,
+      "name": "tools",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "HarnessSideTools",
+      "n": 6,
+      "name": "harness_side_tools",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "compaction_threshold",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": "Workspace",
+      "n": 8,
+      "name": "workspaces",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 9,
+      "name": "skills_paths",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 10,
+      "name": "finish_tool_schema_json",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 11,
+      "name": "initial_trajectory",
+      "repeated": false,
+      "type": 12
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 12,
+      "name": "app_data_dir",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "McpServerConfig",
+      "n": 14,
+      "name": "mcp_servers",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ModelConfig",
+      "n": 15,
+      "name": "models",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": "LifecycleHook",
+      "message": null,
+      "n": 16,
+      "name": "enabled_hooks",
+      "repeated": true,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "CustomAgent",
+      "n": 17,
+      "name": "custom_subagents",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ToolOutputTruncation",
+      "n": 18,
+      "name": "tool_output_truncation",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": "SessionContinuationMode",
+      "message": null,
+      "n": 19,
+      "name": "session_continuation_mode",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "RetryConfig",
+      "n": 20,
+      "name": "retry_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PolicyConfig",
+      "n": 21,
+      "name": "policy_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": "AgentBehavior",
+      "message": null,
+      "n": 22,
+      "name": "agent_behavior",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "BudgetConfig",
+      "n": 23,
+      "name": "budget_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "CompactionConfig",
+      "n": 24,
+      "name": "compaction_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SkillsConfig",
+      "n": 27,
+      "name": "skills_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "RulesConfig",
+      "n": 28,
+      "name": "rules_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 29,
+      "name": "mcp_max_output_bytes",
+      "repeated": false,
+      "type": 5
+     }
+    ],
+    "nested_enums": {
+     "SessionContinuationMode": [
+      "SESSION_CONTINUATION_MODE_UNSPECIFIED",
+      "RESUME",
+      "CREATE_OR_RESUME",
+      "CREATE_ONLY"
+     ]
+    },
+    "oneofs": {}
+   },
+   "HarnessSideTools": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "FindToolConfig",
+      "n": 1,
+      "name": "find",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "RunCommandToolConfig",
+      "n": 2,
+      "name": "run_command",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SubagentsConfig",
+      "n": 3,
+      "name": "subagents",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UserQuestionsConfig",
+      "n": 4,
+      "name": "user_questions",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "FileEditToolConfig",
+      "n": 5,
+      "name": "file_edit",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ViewFileToolConfig",
+      "n": 6,
+      "name": "view_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "WriteToFileToolConfig",
+      "n": 7,
+      "name": "write_to_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "GrepSearchToolConfig",
+      "n": 8,
+      "name": "grep_search",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ListDirToolConfig",
+      "n": 9,
+      "name": "list_dir",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "PermissionsConfig",
+      "n": 10,
+      "name": "permissions",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "GenerateImageToolConfig",
+      "n": 11,
+      "name": "generate_image",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SearchWebToolConfig",
+      "n": 12,
+      "name": "search_web",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ReadUrlContentToolConfig",
+      "n": 14,
+      "name": "read_url_content",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ToolSearchConfig",
+      "n": 15,
+      "name": "tool_search_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ManageTaskToolConfig",
+      "n": 16,
+      "name": "manage_task",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ScheduleToolConfig",
+      "n": 17,
+      "name": "schedule",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "RunWorkflowToolConfig",
+      "n": 20,
+      "name": "run_workflow",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "InitializeConversationEvent": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "HarnessConfig",
+      "n": 1,
+      "name": "config",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "InitializeConversationResponse": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "cascade_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "StepUpdate",
+      "n": 2,
+      "name": "history",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UsageMetadata",
+      "n": 3,
+      "name": "cumulative_usage",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "TrajectoryUsageEntry",
+      "n": 4,
+      "name": "trajectory_usage",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SandboxStatus",
+      "n": 5,
+      "name": "sandbox_status",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "InputConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "storage_directory",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "port",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "bind_address",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "ClientInfo",
+      "n": 4,
+      "name": "client_info",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "EnvEntry",
+      "n": 5,
+      "name": "env",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "use_interactions_api",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "InputEvent": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "ToolConfirmation",
+      "n": 2,
+      "name": "tool_confirmation",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ToolResponse",
+      "n": 3,
+      "name": "tool_response",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UserQuestionsResponse",
+      "n": 4,
+      "name": "question_response",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "halt_request",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "automated_trigger",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "UserInput",
+      "n": 7,
+      "name": "user_input",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "CallHookResponse",
+      "n": 8,
+      "name": "call_hook_response",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 9,
+      "name": "session_end_request",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "PolicyDecisionResponse",
+      "n": 10,
+      "name": "policy_decision_response",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "event": [
+      "user_input",
+      "tool_confirmation",
+      "tool_response",
+      "question_response",
+      "halt_request",
+      "automated_trigger",
+      "call_hook_response",
+      "session_end_request",
+      "policy_decision_response"
+     ]
+    }
+   },
+   "ListDirToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ManageTaskToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "McpHttpTransport": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "url",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "HeadersEntry",
+      "n": 2,
+      "name": "headers",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "McpServerConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "McpStdioTransport",
+      "n": 2,
+      "name": "stdio",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "McpHttpTransport",
+      "n": 3,
+      "name": "http",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "enabled_tools",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "disabled_tools",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": "AuthProviderType",
+      "message": null,
+      "n": 6,
+      "name": "auth_provider_type",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "timeout_seconds",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 10,
+      "name": "force_all_tools_eager",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {
+     "AuthProviderType": [
+      "AUTH_PROVIDER_TYPE_UNSPECIFIED",
+      "AUTH_PROVIDER_TYPE_GOOGLE_CREDENTIALS"
+     ]
+    },
+    "oneofs": {
+     "transport": [
+      "stdio",
+      "http"
+     ]
+    }
+   },
+   "McpStdioTransport": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "command",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "args",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "EnvEntry",
+      "n": 3,
+      "name": "env",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "Media": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "mime_type",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "description",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "data",
+      "repeated": false,
+      "type": 12
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ModalityTokenCount": {
+    "fields": [
+     {
+      "enum": "Modality",
+      "message": null,
+      "n": 1,
+      "name": "modality",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "token_count",
+      "repeated": false,
+      "type": 4
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ModelAPIRetryConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "max_retries",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "initial_sleep_duration_ms",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "exponential_multiplier",
+      "repeated": false,
+      "type": 1
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "jitter_range",
+      "repeated": false,
+      "type": 1
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ModelConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": "ModelType",
+      "message": null,
+      "n": 2,
+      "name": "types",
+      "repeated": true,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "GeminiAPIEndpoint",
+      "n": 3,
+      "name": "gemini_api_endpoint",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "VertexEndpoint",
+      "n": 4,
+      "name": "vertex_endpoint",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "GemmaEndpoint",
+      "n": 6,
+      "name": "gemma_endpoint",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "CustomEndpoint",
+      "n": 7,
+      "name": "custom_endpoint",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "endpoint": [
+      "gemini_api_endpoint",
+      "vertex_endpoint",
+      "gemma_endpoint",
+      "custom_endpoint"
+     ]
+    }
+   },
+   "ModelOutputRetryConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "max_retries",
+      "repeated": false,
+      "type": 13
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "MultipleChoice": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "question",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "choices",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "is_multi_select",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "MultipleChoiceAnswer": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "selected_choice_indices",
+      "repeated": true,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "freeform_response",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "OnCompactionArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "summary",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "OnToolErrorArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "tool_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "server_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "call_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "OnToolErrorResult": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "custom_error_message",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "OutputConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "port",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "api_key",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "OutputEvent": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "seq_num",
+      "repeated": false,
+      "type": 3
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "timestamp_micros",
+      "repeated": false,
+      "type": 3
+     },
+     {
+      "enum": null,
+      "message": "StepUpdate",
+      "n": 10,
+      "name": "step_update",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "TrajectoryStateUpdate",
+      "n": 11,
+      "name": "trajectory_state_update",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ToolCall",
+      "n": 12,
+      "name": "tool_call",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "InitializeConversationResponse",
+      "n": 13,
+      "name": "initialize_conversation_response",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "CallHookRequest",
+      "n": 14,
+      "name": "call_hook_request",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 15,
+      "name": "session_end_response",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "PolicyDecisionRequest",
+      "n": 16,
+      "name": "policy_decision_request",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UsageUpdate",
+      "n": 17,
+      "name": "usage_update",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "event": [
+      "step_update",
+      "trajectory_state_update",
+      "tool_call",
+      "initialize_conversation_response",
+      "call_hook_request",
+      "session_end_response",
+      "policy_decision_request",
+      "usage_update"
+     ]
+    }
+   },
+   "PermissionsConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enforce_workspace_validation",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PolicyConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "PolicyRule",
+      "n": 1,
+      "name": "rules",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": "WorkspaceContainment",
+      "message": null,
+      "n": 2,
+      "name": "workspace_containment",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": "AutoPolicyConfig",
+      "n": 3,
+      "name": "auto_config",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {
+     "WorkspaceContainment": [
+      "WORKSPACE_CONTAINMENT_UNSPECIFIED",
+      "WORKSPACE_CONTAINMENT_ENABLED",
+      "WORKSPACE_CONTAINMENT_DISABLED"
+     ]
+    },
+    "oneofs": {}
+   },
+   "PolicyDecisionRequest": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "request_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "rule_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "PreToolArgs",
+      "n": 3,
+      "name": "tool_args",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "reason",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PolicyDecisionResponse": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "request_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": "PolicyEvaluationOutcome",
+      "message": null,
+      "n": 2,
+      "name": "outcome",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "deny_reason",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PolicyRule": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "tool",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "server_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": "PolicyDecision",
+      "message": null,
+      "n": 4,
+      "name": "decision",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "deny_reason",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "is_dynamic",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "rule_id",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PostToolArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "tool_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "result",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "error",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "server_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "call_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 8,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PostTurnArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "response_text",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PreToolArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "tool_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "arguments_json",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "server_name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "call_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PreToolResult": {
+    "fields": [
+     {
+      "enum": "Decision",
+      "message": null,
+      "n": 1,
+      "name": "decision",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "reason",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Struct",
+      "n": 4,
+      "name": "modified_args",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {
+     "Decision": [
+      "DECISION_UNSPECIFIED",
+      "ALLOW",
+      "DENY"
+     ]
+    },
+    "oneofs": {}
+   },
+   "PreTurnArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "UserInput",
+      "n": 1,
+      "name": "user_input",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "PreTurnResult": {
+    "fields": [
+     {
+      "enum": "Decision",
+      "message": null,
+      "n": 1,
+      "name": "decision",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "reason",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {
+     "Decision": [
+      "DECISION_UNSPECIFIED",
+      "ALLOW",
+      "DENY"
+     ]
+    },
+    "oneofs": {}
+   },
+   "ReadUrlContentToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "RetryConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "ModelAPIRetryConfig",
+      "n": 1,
+      "name": "api_retry",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ModelOutputRetryConfig",
+      "n": 2,
+      "name": "model_output_retry",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "RulesConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "filenames",
+      "repeated": true,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "RunCommandToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "max_timeout_ms",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "enable_daemon_commands",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "enable_sandbox",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": "ToolExecutionMode",
+      "message": null,
+      "n": 5,
+      "name": "execution_mode",
+      "repeated": false,
+      "type": 14
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "RunWorkflowToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": "ToolExecutionMode",
+      "message": null,
+      "n": 2,
+      "name": "execution_mode",
+      "repeated": false,
+      "type": 14
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "SandboxStatus": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "available",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "unavailable_reason",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ScheduleToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "SearchWebToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "SkillSource": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "Skill",
+      "n": 1,
+      "name": "skill",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "directory_path",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "source": [
+      "skill",
+      "directory_path"
+     ]
+    }
+   },
+   "SkillsConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "SkillSource",
+      "n": 2,
+      "name": "skills",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "SkillVersionsEntry",
+      "n": 3,
+      "name": "skill_versions",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": "PresentationMode",
+      "message": null,
+      "n": 4,
+      "name": "presentation_mode",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "materialized_skills_dir",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "preactivate_skills",
+      "repeated": true,
+      "type": 9
+     }
+    ],
+    "nested_enums": {
+     "PresentationMode": [
+      "PRESENTATION_MODE_UNSPECIFIED",
+      "TOOL",
+      "FILE_SYSTEM"
+     ]
+    },
+    "oneofs": {}
+   },
+   "StepUpdate": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "cascade_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": "State",
+      "message": null,
+      "n": 4,
+      "name": "state",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": "Source",
+      "message": null,
+      "n": 5,
+      "name": "source",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": "Target",
+      "message": null,
+      "n": 6,
+      "name": "target",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 8,
+      "name": "thinking",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 9,
+      "name": "text_delta",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 10,
+      "name": "thinking_delta",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 20,
+      "name": "text",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "ActionListDirectory",
+      "n": 21,
+      "name": "list_directory",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionFindFile",
+      "n": 22,
+      "name": "find_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionSearchDirectory",
+      "n": 23,
+      "name": "search_directory",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionViewFile",
+      "n": 24,
+      "name": "view_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionCreateFile",
+      "n": 25,
+      "name": "create_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionEditFile",
+      "n": 26,
+      "name": "edit_file",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionRunCommand",
+      "n": 27,
+      "name": "run_command",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionCompaction",
+      "n": 28,
+      "name": "compaction",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionInvokeSubagent",
+      "n": 29,
+      "name": "invoke_subagent",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionGenerateImage",
+      "n": 30,
+      "name": "generate_image",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionFinish",
+      "n": 31,
+      "name": "finish",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionError",
+      "n": 32,
+      "name": "error",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionMcpTool",
+      "n": 33,
+      "name": "mcp_tool",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionSearchWeb",
+      "n": 34,
+      "name": "search_web",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionReadUrlContent",
+      "n": 35,
+      "name": "read_url_content",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionCustomTool",
+      "n": 36,
+      "name": "custom_tool",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionSkillLookup",
+      "n": 37,
+      "name": "skill_lookup",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ActionRunWorkflow",
+      "n": 38,
+      "name": "run_workflow",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 40,
+      "name": "parent_trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 50,
+      "name": "request_text",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "ToolConfirmationRequest",
+      "n": 51,
+      "name": "tool_confirmation_request",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UserQuestionsRequest",
+      "n": 52,
+      "name": "questions_request",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {
+     "Source": [
+      "SOURCE_UNSPECIFIED",
+      "SOURCE_SYSTEM",
+      "SOURCE_USER",
+      "SOURCE_MODEL"
+     ],
+     "State": [
+      "STATE_UNSPECIFIED",
+      "STATE_ACTIVE",
+      "STATE_DONE",
+      "STATE_WAITING_FOR_USER",
+      "STATE_ERROR"
+     ],
+     "Target": [
+      "TARGET_UNSPECIFIED",
+      "TARGET_USER",
+      "TARGET_MODEL",
+      "TARGET_ENVIRONMENT"
+     ]
+    },
+    "oneofs": {}
+   },
+   "StopArgs": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "response_text",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "continuation_count",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": "StopReason",
+      "message": null,
+      "n": 4,
+      "name": "stop_reason",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "StopResult": {
+    "fields": [
+     {
+      "enum": "Decision",
+      "message": null,
+      "n": 1,
+      "name": "decision",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "reason",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {
+     "Decision": [
+      "DECISION_UNSPECIFIED",
+      "ALLOW_STOP",
+      "CONTINUE"
+     ]
+    },
+    "oneofs": {}
+   },
+   "SubagentSkillsConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "InheritConfig",
+      "n": 1,
+      "name": "inherit_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "NoneConfig",
+      "n": 2,
+      "name": "none_config",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "OverrideConfig",
+      "n": 3,
+      "name": "override_config",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "mode": [
+      "inherit_config",
+      "none_config",
+      "override_config"
+     ]
+    }
+   },
+   "SubagentsConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "max_nesting_depth",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "allowed_subagents",
+      "repeated": true,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "disable_define_subagent_tool",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "SystemInstructionTemplate": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Arg",
+      "n": 2,
+      "name": "args",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "SystemInstructions": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "CustomSystemInstructions",
+      "n": 1,
+      "name": "custom",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "AppendedSystemInstructions",
+      "n": 2,
+      "name": "appended",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "TemplateOverride",
+      "n": 3,
+      "name": "overrides",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": "SectionHeaderFormat",
+      "message": null,
+      "n": 4,
+      "name": "section_header_format",
+      "repeated": false,
+      "type": 14
+     }
+    ],
+    "nested_enums": {
+     "SectionHeaderFormat": [
+      "SECTION_HEADER_FORMAT_UNSPECIFIED",
+      "SECTION_HEADER_FORMAT_XML",
+      "SECTION_HEADER_FORMAT_NONE"
+     ]
+    },
+    "oneofs": {
+     "type": [
+      "custom",
+      "appended"
+     ]
+    }
+   },
+   "TemplateOverride": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "title",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "text",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "remove",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "SystemInstructionTemplate",
+      "n": 4,
+      "name": "si_template",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "Tool": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "description",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "parameters_json_schema",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "response_json_schema",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "defer_loading",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "ToolOutputTruncation",
+      "n": 8,
+      "name": "tool_output_truncation",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ToolCall": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "name",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "arguments_json",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Struct",
+      "n": 4,
+      "name": "arguments",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ToolConfirmation": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "accepted",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ToolConfirmationRequest": {
+    "fields": [],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ToolOutputTruncation": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "TruncateStrategy",
+      "n": 1,
+      "name": "truncate",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ErrorStrategy",
+      "n": 2,
+      "name": "error",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "strategy": [
+      "truncate",
+      "error"
+     ]
+    }
+   },
+   "ToolResponse": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "response_json",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "Media",
+      "n": 3,
+      "name": "supplemental_media",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "Struct",
+      "n": 4,
+      "name": "response",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "error_message",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ToolSearchConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "TrajectoryStateUpdate": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": "State",
+      "message": null,
+      "n": 3,
+      "name": "state",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "error",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": "StopReason",
+      "message": null,
+      "n": 5,
+      "name": "stop_reason",
+      "repeated": false,
+      "type": 14
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "parent_trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 7,
+      "name": "depth",
+      "repeated": false,
+      "type": 5
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 8,
+      "name": "error_code",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {
+     "State": [
+      "STATE_UNSPECIFIED",
+      "STATE_RUNNING",
+      "STATE_FULLY_IDLE",
+      "STATE_CANCELLED",
+      "STATE_WAITING_FOR_TASKS",
+      "STATE_WAITING_FOR_SUBAGENTS"
+     ],
+     "StopReason": [
+      "STOP_REASON_UNSPECIFIED",
+      "STOP_REASON_MAX_MODEL_CALLS_EXCEEDED",
+      "STOP_REASON_MAX_TOOL_CALLS_EXCEEDED",
+      "STOP_REASON_MAX_INPUT_TOKENS_EXCEEDED",
+      "STOP_REASON_MAX_OUTPUT_TOKENS_EXCEEDED",
+      "STOP_REASON_MAX_TOTAL_TOKENS_EXCEEDED",
+      "STOP_REASON_QUOTA_EXHAUSTED"
+     ]
+    },
+    "oneofs": {}
+   },
+   "TrajectoryUsageEntry": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "UsageMetadata",
+      "n": 2,
+      "name": "usage",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UsageMetadata": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "prompt_token_count",
+      "repeated": false,
+      "type": 4
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "candidates_token_count",
+      "repeated": false,
+      "type": 4
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "total_token_count",
+      "repeated": false,
+      "type": 4
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "thoughts_token_count",
+      "repeated": false,
+      "type": 4
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 5,
+      "name": "cached_content_token_count",
+      "repeated": false,
+      "type": 4
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "service_tier",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "ModalityTokenCount",
+      "n": 7,
+      "name": "prompt_tokens_details",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ModalityTokenCount",
+      "n": 8,
+      "name": "cache_tokens_details",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ModalityTokenCount",
+      "n": 9,
+      "name": "candidates_tokens_details",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "ModalityTokenCount",
+      "n": 10,
+      "name": "tool_use_prompt_tokens_details",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UsageUpdate": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "TrajectoryUsageEntry",
+      "n": 1,
+      "name": "agents",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": "UsageMetadata",
+      "n": 2,
+      "name": "total",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UserInput": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "Part",
+      "n": 1,
+      "name": "parts",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UserQuestion": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "MultipleChoice",
+      "n": 1,
+      "name": "multiple_choice",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "question_type": [
+      "multiple_choice"
+     ]
+    }
+   },
+   "UserQuestionAnswer": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "unanswered",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "MultipleChoiceAnswer",
+      "n": 2,
+      "name": "multiple_choice_answer",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "answer": [
+      "unanswered",
+      "multiple_choice_answer"
+     ]
+    }
+   },
+   "UserQuestionsConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UserQuestionsRequest": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "UserQuestion",
+      "n": 1,
+      "name": "questions",
+      "repeated": true,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "UserQuestionsResponse": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "trajectory_id",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 2,
+      "name": "step_index",
+      "repeated": false,
+      "type": 13
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "cancelled",
+      "repeated": false,
+      "type": 8
+     },
+     {
+      "enum": null,
+      "message": "QuestionsResponse",
+      "n": 4,
+      "name": "response",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "result": [
+      "cancelled",
+      "response"
+     ]
+    }
+   },
+   "VertexEndpoint": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "base_url",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "HttpHeadersEntry",
+      "n": 2,
+      "name": "http_headers",
+      "repeated": true,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 3,
+      "name": "project",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 4,
+      "name": "location",
+      "repeated": false,
+      "type": 9
+     },
+     {
+      "enum": null,
+      "message": "GeminiModelOptions",
+      "n": 5,
+      "name": "options",
+      "repeated": false,
+      "type": 11
+     },
+     {
+      "enum": null,
+      "message": null,
+      "n": 6,
+      "name": "api_key",
+      "repeated": false,
+      "type": 9
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "ViewFileToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   },
+   "Workspace": {
+    "fields": [
+     {
+      "enum": null,
+      "message": "FilesystemWorkspace",
+      "n": 1,
+      "name": "filesystem_workspace",
+      "repeated": false,
+      "type": 11
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {
+     "workspace_type": [
+      "filesystem_workspace"
+     ]
+    }
+   },
+   "WriteToFileToolConfig": {
+    "fields": [
+     {
+      "enum": null,
+      "message": null,
+      "n": 1,
+      "name": "enabled",
+      "repeated": false,
+      "type": 8
+     }
+    ],
+    "nested_enums": {},
+    "oneofs": {}
+   }
+  }
+ },
+ "enum_count": 7,
+ "message_count": 110,
+ "package": "google-antigravity",
+ "proto_file": "google/antigravity/proto/localharness.proto",
+ "protobuf_runtime": "7.36.2",
+ "sha256": "c213f9aa3129d2f75d4dfc26af0b59a583ca81fc378a94ad07ab9fb35f398e30",
+ "version": "0.1.23"
+}

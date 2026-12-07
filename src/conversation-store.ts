@@ -1,0 +1,412 @@
+// agy's own conversation store, read-only, plus the bridge's record of which agy conversation holds which pi session.
+//
+// agy keeps every conversation in `<gemini-dir>/antigravity-cli/conversations/<sessionId>.db` (SQLite) and can reopen
+// it in a new process with ACP `session/resume` without replaying it (verified on agy 1.5.17: a codeword told in one
+// process was recalled in the next, input served from cache). The bridge records, per pi session, the agy session id,
+// the hash chain it holds and agy's step count; a continued pi session can then reattach instead of replaying history.
+//
+// Resuming is only safe when agy's conversation is exactly what the bridge left behind. The check reads agy's database
+// read-only and sends nothing: any client prompt (USER_INPUT step) after the recorded step count means another client
+// or branch continued it, and a missing or shorter conversation means it is gone. Both fall back to a full replay.
+// Idea and step type taken from patlux/pi-antigravity-thin-client (src/session/agy-resume.ts, MIT).
+
+import { access, readFile } from "node:fs/promises";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
+import { writeFileAtomic } from "./atomic-write.ts";
+
+/** agy's `steps.step_type` for a prompt sent by a client. Measured on 1.5.17: 14 USER_INPUT, 15 PLANNER_RESPONSE,
+ *  101 SYSTEM_MESSAGE (resume marker), 17 on failed attempts. */
+export const USER_INPUT_STEP_TYPE = 14;
+
+/** agy's `steps.step_type` for a failed backend attempt it is about to retry (an ERROR_MESSAGE step). Measured on
+ *  agy 1.5.17/1.5.18: the payload holds "API error (attempt N): Error 503, Message: …, Status: UNAVAILABLE". agy 1.5.18
+ *  no longer streams these as message chunks, so this store is the only per-session place they appear. */
+export const ERROR_STEP_TYPE = 17;
+
+export type ConversationSinceRecord = "continued" | "prompted" | "lost";
+
+export interface BackendAttempt {
+	idx: number;
+	attempt: number;
+	/** The backend error after the colon, e.g. `Error 503, Message: This model is …, Status: UNAVAILABLE`. */
+	detail: string;
+}
+
+/** The text run ends at the next protobuf control byte (a field tag/length is a byte below 0x20 or a mangled one). */
+const ATTEMPT_TEXT = /API error \(attempt (\d+)\):\s*([^\x00-\x1f\x7f\uFFFD]{1,600})/;
+
+/** Pull agy's retry text out of a step payload (a protobuf blob: the text is a plain UTF-8 run inside it). */
+export function parseAttemptPayload(payload: unknown): { attempt: number; detail: string } | undefined {
+	const text =
+		typeof payload === "string" ? payload : payload instanceof Uint8Array ? Buffer.from(payload).toString("utf8") : undefined;
+	if (!text) return undefined;
+	const match = ATTEMPT_TEXT.exec(text);
+	if (!match) return undefined;
+	// "..., Status: UNAVAILABLE, Details: []" may run straight into the next field's printable bytes; cut there.
+	const detail = (match[2] as string).replace(/(Details: \[[^\]]*\]).*$/s, "$1").trim();
+	return { attempt: Number(match[1]), detail };
+}
+
+/** Step count of a conversation (the index the next step will get), or undefined when it cannot be read. */
+export async function stepCount(geminiDir: string, sessionId: string): Promise<number | undefined> {
+	return (await readConversationSteps(geminiDir, sessionId))?.steps;
+}
+
+/** agy's failed backend attempts in this conversation from step `fromStep` on, oldest first. Read-only. */
+export async function readBackendAttempts(geminiDir: string, sessionId: string, fromStep: number): Promise<BackendAttempt[] | undefined> {
+	if (!SESSION_ID.test(sessionId)) return undefined;
+	const file = conversationDbPath(geminiDir, sessionId);
+	if (!(await fileExists(file))) return undefined;
+	const rows = await runSqliteQuery<Array<{ idx: unknown; payload: unknown }>>({
+		op: "attempts",
+		file,
+		fromStep,
+		stepType: ERROR_STEP_TYPE,
+		busyTimeoutMs: ATTEMPTS_BUSY_TIMEOUT_MS,
+	});
+	if (!rows) return undefined;
+	const out: BackendAttempt[] = [];
+	for (const row of rows) {
+		const parsed = parseAttemptPayload(row.payload);
+		if (parsed) out.push({ idx: Number(row.idx), ...parsed });
+	}
+	return out;
+}
+
+export function conversationDbPath(geminiDir: string, sessionId: string): string {
+	return path.join(geminiDir, "antigravity-cli", "conversations", `${sessionId}.db`);
+}
+
+/** agy session ids are UUIDs; anything else is never used in a path. */
+const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
+/** Low busy timeout for the 1s poll: a contended tick skips cleanly instead of piling up locks. */
+const ATTEMPTS_BUSY_TIMEOUT_MS = 25;
+const STEPS_BUSY_TIMEOUT_MS = 1_500;
+const WORKER_IDLE_MS = 30_000;
+
+async function fileExists(file: string): Promise<boolean> {
+	try {
+		await access(file);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+interface SqliteQueryRequest {
+	op: "attempts" | "steps";
+	file: string;
+	fromStep: number;
+	stepType: number;
+	busyTimeoutMs: number;
+}
+
+// pi silences warnings by patching process.emitWarning on the main thread only; a worker has its own process object,
+// so without this line Node's "SQLite is an experimental feature" warning would print into pi's terminal.
+const SQLITE_WORKER_SOURCE = `
+process.emitWarning = () => {};
+const { parentPort } = require("node:worker_threads");
+let sqlitePromise;
+function getSqlite() {
+	return (sqlitePromise ??= import("node:sqlite").catch(() => undefined));
+}
+parentPort.on("message", async (msg) => {
+	const sqlite = await getSqlite();
+	if (!sqlite) {
+		parentPort.postMessage({ id: msg.id, value: undefined });
+		return;
+	}
+	let db;
+	try {
+		db = new sqlite.DatabaseSync(msg.file, { readOnly: true });
+		db.exec("PRAGMA busy_timeout = " + Math.max(0, Math.floor(msg.busyTimeoutMs)));
+		if (msg.op === "attempts") {
+			const rows = db
+				.prepare("SELECT idx, step_payload AS payload FROM steps WHERE idx >= ? AND step_type = ? ORDER BY idx")
+				.all(msg.fromStep, msg.stepType);
+			parentPort.postMessage({ id: msg.id, value: rows });
+		} else if (msg.op === "steps") {
+			const total = db.prepare("SELECT COUNT(*) AS n FROM steps").get();
+			const since = db
+				.prepare("SELECT COUNT(*) AS n FROM steps WHERE idx >= ? AND step_type = ?")
+				.get(msg.fromStep, msg.stepType);
+			const steps = Number(total?.n);
+			const promptsSince = Number(since?.n);
+			parentPort.postMessage({
+				id: msg.id,
+				value: Number.isFinite(steps) && Number.isFinite(promptsSince) ? { steps, promptsSince } : undefined,
+			});
+		} else {
+			parentPort.postMessage({ id: msg.id, value: undefined });
+		}
+	} catch {
+		parentPort.postMessage({ id: msg.id, value: undefined });
+	} finally {
+		try {
+			db?.close();
+		} catch {
+			// already read
+		}
+	}
+});
+`;
+
+interface PendingQuery {
+	resolve: (value: unknown) => void;
+	timer: NodeJS.Timeout;
+}
+
+let sqliteWorker: Worker | undefined;
+let sqliteWorkerUnavailable = false;
+let sqliteWorkerIdleTimer: NodeJS.Timeout | undefined;
+let sqliteQuerySeq = 0;
+const pendingSqliteQueries = new Map<number, PendingQuery>();
+
+function clearSqliteIdleTimer(): void {
+	if (sqliteWorkerIdleTimer) {
+		clearTimeout(sqliteWorkerIdleTimer);
+		sqliteWorkerIdleTimer = undefined;
+	}
+}
+
+function scheduleSqliteIdleShutdown(): void {
+	clearSqliteIdleTimer();
+	if (!sqliteWorker || pendingSqliteQueries.size > 0) return;
+	sqliteWorkerIdleTimer = setTimeout(() => {
+		sqliteWorkerIdleTimer = undefined;
+		if (pendingSqliteQueries.size > 0) return;
+		const worker = sqliteWorker;
+		sqliteWorker = undefined;
+		void worker?.terminate().catch(() => undefined);
+	}, WORKER_IDLE_MS);
+	sqliteWorkerIdleTimer.unref();
+}
+
+function dropSqliteWorker(target: Worker): void {
+	if (sqliteWorker !== target) return;
+	sqliteWorker = undefined;
+	clearSqliteIdleTimer();
+	for (const [id, entry] of pendingSqliteQueries) {
+		clearTimeout(entry.timer);
+		pendingSqliteQueries.delete(id);
+		entry.resolve(undefined);
+	}
+}
+
+function getSqliteWorker(): Worker | undefined {
+	if (sqliteWorkerUnavailable) return undefined;
+	if (sqliteWorker) return sqliteWorker;
+	try {
+		const worker = new Worker(SQLITE_WORKER_SOURCE, { eval: true });
+		worker.unref();
+		worker.on("message", (reply: { id?: number; value?: unknown }) => {
+			if (typeof reply?.id !== "number") return;
+			const entry = pendingSqliteQueries.get(reply.id);
+			if (!entry) return;
+			pendingSqliteQueries.delete(reply.id);
+			clearTimeout(entry.timer);
+			entry.resolve(reply.value);
+			scheduleSqliteIdleShutdown();
+		});
+		worker.on("error", () => dropSqliteWorker(worker));
+		worker.on("exit", () => dropSqliteWorker(worker));
+		sqliteWorker = worker;
+		return worker;
+	} catch {
+		sqliteWorkerUnavailable = true;
+		return undefined;
+	}
+}
+
+type Sqlite = typeof import("node:sqlite");
+let sqliteModule: Promise<Sqlite | undefined> | undefined;
+
+/** Fallback when worker_threads is unavailable: run node:sqlite in-process. */
+function loadSqlite(): Promise<Sqlite | undefined> {
+	sqliteModule ??= import("node:sqlite").then(
+		(module) => module,
+		() => undefined,
+	);
+	return sqliteModule;
+}
+
+async function runSqliteInProcess<T>(request: SqliteQueryRequest): Promise<T | undefined> {
+	const sqlite = await loadSqlite();
+	if (!sqlite) return undefined;
+	let db: import("node:sqlite").DatabaseSync | undefined;
+	try {
+		db = new sqlite.DatabaseSync(request.file, { readOnly: true });
+		db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(request.busyTimeoutMs))}`);
+		if (request.op === "attempts") {
+			return db
+				.prepare("SELECT idx, step_payload AS payload FROM steps WHERE idx >= ? AND step_type = ? ORDER BY idx")
+				.all(request.fromStep, request.stepType) as T;
+		}
+		const total = db.prepare("SELECT COUNT(*) AS n FROM steps").get() as { n?: unknown } | undefined;
+		const since = db
+			.prepare("SELECT COUNT(*) AS n FROM steps WHERE idx >= ? AND step_type = ?")
+			.get(request.fromStep, request.stepType) as { n?: unknown } | undefined;
+		const steps = Number(total?.n);
+		const promptsSince = Number(since?.n);
+		return (Number.isFinite(steps) && Number.isFinite(promptsSince) ? { steps, promptsSince } : undefined) as T | undefined;
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			db?.close();
+		} catch {
+			// already read; nothing to release
+		}
+	}
+}
+
+/** Offload synchronous DatabaseSync + PRAGMA busy_timeout queries to an unref'd worker thread so the main event loop
+ *  never freezes while agy holds a write lock on the conversation DB. */
+function runSqliteQuery<T>(request: SqliteQueryRequest): Promise<T | undefined> {
+	const worker = getSqliteWorker();
+	if (!worker) return runSqliteInProcess<T>(request);
+	clearSqliteIdleTimer();
+	const id = ++sqliteQuerySeq;
+	return new Promise<T | undefined>((resolve) => {
+		const timer = setTimeout(() => {
+			if (!pendingSqliteQueries.delete(id)) return;
+			resolve(undefined);
+			// A timed-out worker is likely wedged on a lock: retire it so subsequent reads get a fresh worker.
+			const stuck = sqliteWorker;
+			if (stuck === worker) {
+				dropSqliteWorker(worker);
+				void worker.terminate().catch(() => undefined);
+			}
+		}, request.busyTimeoutMs + 2_000);
+		timer.unref();
+		pendingSqliteQueries.set(id, {
+			resolve: (value) => resolve(value as T | undefined),
+			timer,
+		});
+		try {
+			worker.postMessage({ id, ...request });
+		} catch {
+			if (pendingSqliteQueries.delete(id)) {
+				clearTimeout(timer);
+				resolve(undefined);
+			}
+			dropSqliteWorker(worker);
+		}
+	});
+}
+
+/** Read `{steps, userInputs since fromStep}` from agy's conversation db, or undefined when it cannot be read. */
+export async function readConversationSteps(
+	geminiDir: string,
+	sessionId: string,
+	fromStep = 0,
+): Promise<{ steps: number; promptsSince: number } | undefined> {
+	if (!SESSION_ID.test(sessionId)) return undefined;
+	const file = conversationDbPath(geminiDir, sessionId);
+	if (!(await fileExists(file))) return undefined;
+	return runSqliteQuery<{ steps: number; promptsSince: number }>({
+		op: "steps",
+		file,
+		fromStep,
+		stepType: USER_INPUT_STEP_TYPE,
+		busyTimeoutMs: STEPS_BUSY_TIMEOUT_MS,
+	});
+}
+
+/** What happened to agy's conversation since the bridge recorded `steps`. Read-only; sends nothing to agy. */
+export async function checkConversation(geminiDir: string, sessionId: string, steps: number): Promise<ConversationSinceRecord> {
+	const now = await readConversationSteps(geminiDir, sessionId, steps);
+	if (!now || now.steps < steps) return "lost";
+	return now.promptsSince > 0 ? "prompted" : "continued";
+}
+
+// ---- resume records ----------------------------------------------------------------------------------------------
+
+export interface ResumeRecord {
+	acpSessionId: string;
+	/** Length of the hash chain agy holds (seed + one link per message). */
+	chainLength: number;
+	/** Last link of that chain. Each link hashes its predecessor, so equal last links at equal length prove the whole
+	 *  prefix (system prompt, tools, model, thinking level and every message) is identical. */
+	chainLast: string;
+	/** agy's step count when the record was written; the check looks for client prompts after it. */
+	steps: number;
+	savedAt: number;
+	/** How agy ran the conversation. "default-agent" (0.5.0+): standard quota rate. Records without it come from
+	 *  0.4.x, whose conversations were custom-agent sessions (~4x quota per token): those are never resumed. */
+	mode?: "default-agent";
+}
+
+interface ResumeFile {
+	version: 1;
+	sessions: Record<string, ResumeRecord>;
+}
+
+const MAX_RECORDS = 200;
+
+function isRecord(value: unknown): value is ResumeRecord {
+	if (!value || typeof value !== "object") return false;
+	const r = value as Record<string, unknown>;
+	return (
+		typeof r.acpSessionId === "string" &&
+		SESSION_ID.test(r.acpSessionId) &&
+		typeof r.chainLength === "number" &&
+		typeof r.chainLast === "string" &&
+		typeof r.steps === "number" &&
+		typeof r.savedAt === "number"
+	);
+}
+
+/** pi session id -> record, persisted next to an account's agy dir. No long-lived cache: every read goes to disk and
+ *  every change is a read-modify-write of one key, serialized within this process, so records written by another pi
+ *  process (a subagent, a second window) survive. Two processes writing in the same instant can still lose one record,
+ *  which only costs that session one replay. */
+export class ResumeStore {
+	readonly file: string;
+	#writing: Promise<void> = Promise.resolve();
+
+	constructor(file: string) {
+		this.file = file;
+	}
+
+	async #read(): Promise<Map<string, ResumeRecord>> {
+		const map = new Map<string, ResumeRecord>();
+		try {
+			const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<ResumeFile>;
+			for (const [key, value] of Object.entries(parsed.sessions ?? {})) if (isRecord(value)) map.set(key, value);
+		} catch {
+			// missing or unreadable: empty
+		}
+		return map;
+	}
+
+	async get(piSessionId: string): Promise<ResumeRecord | undefined> {
+		await this.#writing.catch(() => undefined);
+		return (await this.#read()).get(piSessionId);
+	}
+
+	set(piSessionId: string, record: ResumeRecord): Promise<void> {
+		return this.#update((map) => {
+			map.delete(piSessionId); // re-insert: most recent last
+			map.set(piSessionId, record);
+			while (map.size > MAX_RECORDS) map.delete(map.keys().next().value as string);
+			return true;
+		});
+	}
+
+	delete(piSessionId: string): Promise<void> {
+		return this.#update((map) => map.delete(piSessionId));
+	}
+
+	#update(change: (map: Map<string, ResumeRecord>) => boolean): Promise<void> {
+		const run = async (): Promise<void> => {
+			const map = await this.#read();
+			if (!change(map)) return;
+			const body: ResumeFile = { version: 1, sessions: Object.fromEntries(map) };
+			await writeFileAtomic(this.file, `${JSON.stringify(body)}\n`);
+		};
+		this.#writing = this.#writing.then(run, run);
+		return this.#writing;
+	}
+}

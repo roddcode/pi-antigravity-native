@@ -1,0 +1,260 @@
+{
+	"schema": 1,
+	"agyVersion": "1.5.14",
+	"collectedAt": "2026-11-22T15:18:08.727Z",
+	"helpFlags": [
+		"--add-dir",
+		"--agent",
+		"--continue",
+		"--conversation",
+		"--dangerously-skip-permissions",
+		"--disable-slash-commands",
+		"--effort",
+		"--input-format",
+		"--json-schema",
+		"--log-file",
+		"--mode",
+		"--model",
+		"--new-project",
+		"--output-format",
+		"--print",
+		"--print-timeout",
+		"--project",
+		"--prompt",
+		"--prompt-interactive",
+		"--remote-agent",
+		"--remote-control",
+		"--sandbox",
+		"--settings",
+		"-c",
+		"-i",
+		"-p"
+	],
+	"acpHelpFlags": [
+		"--add-dir",
+		"--agent",
+		"--app-data-dir",
+		"--app_data_dir",
+		"--cli_dir_name",
+		"--cli_log_file",
+		"--cloud_code_endpoint",
+		"--dangerously-skip-permissions",
+		"--disable-telemetry",
+		"--disable_telemetry",
+		"--gemini-dir",
+		"--gemini_dir",
+		"--help",
+		"--ide-mcp-port",
+		"--ide_mcp_port",
+		"--include-default-customizations",
+		"--is_google3_workspace",
+		"--is_google_internal",
+		"--log-file",
+		"--login",
+		"--override_user_agent_name",
+		"--process-per-session",
+		"--sandbox",
+		"--stdio",
+		"--use_stubby_auth",
+		"--worker",
+		"-h"
+	],
+	"models": [
+		{
+			"id": "claude-opus-5-5-high",
+			"label": "Claude Opus 5.5 (High)"
+		},
+		{
+			"id": "claude-opus-5-5-low",
+			"label": "Claude Opus 5.5 (Low)"
+		},
+		{
+			"id": "claude-opus-5-5-medium",
+			"label": "Claude Opus 5.5 (Medium)"
+		},
+		{
+			"id": "claude-sonnet-5-5-high",
+			"label": "Claude Sonnet 5.5 (High)"
+		},
+		{
+			"id": "claude-sonnet-5-5-low",
+			"label": "Claude Sonnet 5.5 (Low)"
+		},
+		{
+			"id": "claude-sonnet-5-5-medium",
+			"label": "Claude Sonnet 5.5 (Medium)"
+		},
+		{
+			"id": "gemini-3.8-flash-high",
+			"label": "Gemini 3.8 Flash (High)"
+		},
+		{
+			"id": "gemini-3.8-flash-low",
+			"label": "Gemini 3.8 Flash (Low)"
+		},
+		{
+			"id": "gemini-3.8-flash-medium",
+			"label": "Gemini 3.8 Flash (Medium)"
+		},
+		{
+			"id": "gemini-4-argon-high",
+			"label": "Gemini 4 Argon (High)"
+		},
+		{
+			"id": "gemini-4-argon-low",
+			"label": "Gemini 4 Argon (Low)"
+		},
+		{
+			"id": "gemini-4-argon-medium",
+			"label": "Gemini 4 Argon (Medium)"
+		},
+		{
+			"id": "gemini-4-hydrogen-high",
+			"label": "Gemini 4 Hydrogen (High)"
+		},
+		{
+			"id": "gemini-4-hydrogen-low",
+			"label": "Gemini 4 Hydrogen (Low)"
+		},
+		{
+			"id": "gemini-4-hydrogen-medium",
+			"label": "Gemini 4 Hydrogen (Medium)"
+		},
+		{
+			"id": "gemini-4-hydrogen-xhigh",
+			"label": "Gemini 4 Hydrogen (XHigh)"
+		},
+		{
+			"id": "gemini-4-neon-high",
+			"label": "Gemini 4 Neon (High)"
+		},
+		{
+			"id": "gemini-4-neon-low",
+			"label": "Gemini 4 Neon (Low)"
+		},
+		{
+			"id": "gemini-4-neon-medium",
+			"label": "Gemini 4 Neon (Medium)"
+		},
+		{
+			"id": "gemini-4-neon-xhigh",
+			"label": "Gemini 4 Neon (XHigh)"
+		},
+		{
+			"id": "gemini-pro-orchestrator-g1-pro",
+			"label": "Orchestrator (Argon)"
+		},
+		{
+			"id": "gemini-pro-orchestrator-neon",
+			"label": "Orchestrator (Neon)"
+		},
+		{
+			"id": "gpt-oss-120b-medium",
+			"label": "GPT-OSS 120B (Medium)"
+		}
+	],
+	"initialize": {
+		"protocolVersion": 1,
+		"agentName": "Antigravity ACP Server",
+		"agentVersion": "1.5.14",
+		"capabilities": {
+			"_meta.antigravity.systemPrompt.append": true,
+			"auth.logout": true,
+			"loadSession": true,
+			"load_session": true,
+			"promptCapabilities.audio": false,
+			"promptCapabilities.embeddedContext": true,
+			"promptCapabilities.image": true,
+			"sessionCapabilities.additionalDirectories": true,
+			"sessionCapabilities.close": true,
+			"sessionCapabilities.list": true,
+			"sessionCapabilities.load": true,
+			"sessionCapabilities.resume": true,
+			"session_capabilities.additionalDirectories": true,
+			"session_capabilities.close": true,
+			"session_capabilities.list": true,
+			"session_capabilities.load": true,
+			"session_capabilities.resume": true
+		},
+		"authMethodIds": [
+			"agent-platform",
+			"gemini-api-key",
+			"oauth-business",
+			"oauth-personal"
+		]
+	},
+	"session": {
+		"configOptions": [
+			{
+				"id": "mode",
+				"type": "select",
+				"values": [
+					"accept-edits",
+					"auto",
+					"default",
+					"plan"
+				]
+			},
+			{
+				"id": "model",
+				"type": "select",
+				"values": [
+					"claude-opus-5-5",
+					"claude-sonnet-5-5",
+					"gemini-3.8-flash",
+					"gemini-4-argon",
+					"gemini-4-hydrogen",
+					"gemini-4-neon",
+					"gemini-pro-orchestrator-g1-pro",
+					"gemini-pro-orchestrator-neon",
+					"gpt-oss-120b-medium"
+				]
+			},
+			{
+				"id": "thought_level",
+				"type": "select",
+				"values": [
+					"high",
+					"low",
+					"medium",
+					"xhigh"
+				]
+			}
+		],
+		"modeIds": [
+			"accept-edits",
+			"auto",
+			"default",
+			"plan"
+		],
+		"modelIds": [
+			"claude-opus-5-5-high",
+			"claude-opus-5-5-low",
+			"claude-opus-5-5-medium",
+			"claude-sonnet-5-5-high",
+			"claude-sonnet-5-5-low",
+			"claude-sonnet-5-5-medium",
+			"gemini-3.8-flash-high",
+			"gemini-3.8-flash-low",
+			"gemini-3.8-flash-medium",
+			"gemini-4-argon-high",
+			"gemini-4-argon-low",
+			"gemini-4-argon-medium",
+			"gemini-4-hydrogen-high",
+			"gemini-4-hydrogen-low",
+			"gemini-4-hydrogen-medium",
+			"gemini-4-hydrogen-xhigh",
+			"gemini-4-neon-high",
+			"gemini-4-neon-low",
+			"gemini-4-neon-medium",
+			"gemini-4-neon-xhigh",
+			"gemini-pro-orchestrator-g1-pro",
+			"gemini-pro-orchestrator-neon",
+			"gpt-oss-120b-medium"
+		],
+		"metaKeys": [
+			"antigravity"
+		]
+	},
+	"fileTokenStorageTrigger": "SSH_CONNECTION"
+}
