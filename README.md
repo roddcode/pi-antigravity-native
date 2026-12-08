@@ -43,7 +43,9 @@ Several Antigravity bridges expose Pi's tools through a local MCP server and kee
 
 Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `thinking_start`, `thinking_delta`, and `thinking_end` events. Image inputs are forwarded as ACP image blocks with SHA-256 digests so warm session reuse stays intact.
 
-When an `agy/*` model is active, Gentle Shell (CLI and GPUI Desktop) receives live subscription windows via `gentle-pi:usage-source/v1`, scoped to the active model bucket (`antigravity · gemini` or `antigravity · claude/gpt`) and refreshed after each turn (`0` tokens). In standalone Pi, a plain-text status bar chip (`agy · gemini 90% · 56% week`) serves as fallback, with once-per-threshold warnings at 20% and 0%.
+**Multiple accounts for inference.** Extra Antigravity accounts register their own model providers (`agy-<alias>`). You can select models from those accounts independently of the default account.
+
+**Quota display.** Only the default account in Google sign-in mode can report subscription quota. `agy usage --json` cannot query a secondary account, and API-key mode does not report subscription quota. Neither shows quota from a different account. For the default Google account, Gentle Shell displays the active model family's quota through `gentle-pi:usage-source/v1`; standalone Pi uses a status-bar chip and warns at 20% and 0%.
 
 Sessions run with `agy`'s default agent (`agentScript=false`) to avoid the 4x custom-agent quota multiplier introduced in `agy 1.5.17+`. The package has zero runtime npm dependencies (Node 22+ built-ins only) and handles Windows process cleanup (`taskkill.exe`), atomic writes, and PID-checked conversation locks natively.
 
@@ -67,7 +69,7 @@ This package is only a model provider bridge. Pi and Gentle Shell continue to ow
 
 | Environment | Status |
 |---|---|
-| Antigravity CLI (`agy acp`) | Verified against `1.5.25` (contract probe + live `/usage`) |
+| Antigravity CLI (`agy acp`) | Contract probe on `1.5.26`; separate authenticated check of `agy usage --json` |
 | Gentle Shell (CLI & GPUI Desktop) | Verified live on Windows 11 (RPC, native tools, thinking, Engram) |
 | Pi Coding Agent (`>= 1.7.0`) | Verified live on Windows 11 (`1.7.0`, thinking streaming, native tools) |
 | OS & Node | Windows 11, Linux, and macOS verified in CI on Node 22 and 24 |
