@@ -1,11 +1,17 @@
-// Subscription quota query via `agy --print /usage --output-format json`.
+// Subscription quota query via `agy usage --json`. That subcommand is free: measured on agy 1.5.25 it runs no turn
+// (`num_turns: 0`, `total_tokens: 0`) and still answers while the quota is exhausted. `--print /usage` is never used:
+// it spends a turn and fails with 429 exactly when the quota is gone. Returns per-group 5h and weekly remaining
+// fractions + reset timestamps. Cached with a short TTL and deduplicated across concurrent calls.
 //
-// Zero tokens consumed (verified live on agy 1.5.25: status SUCCESS, all usage
-// counters 0). Returns per-group 5h and weekly remaining fractions + reset
-// timestamps. Cached with a short TTL and deduplicated across concurrent calls.
+// A report describes exactly one account: the machine's default Google login, which agy keeps in the OS keyring and
+// which is the account the default ACP runtime serves. `agy usage` accepts no `--gemini-dir` (it rejects the flag), so
+// an extra account and an API-key account cannot be scoped at all; they stay unavailable instead of showing somebody
+// else's numbers. No path is invented for them.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { findAgyCommand } from "./acp/command.ts";
+import { terminateProcessTree, trackSpawnedIdentity } from "./acp/process-tree.ts";
+import { withoutApiKeys, type AuthMode } from "./accounts.ts";
 
 export const QUOTA_TIMEOUT_MS = 20_000;
 export const QUOTA_CACHE_TTL_MS = 120_000;
@@ -120,28 +126,66 @@ export function parseQuotaJson(text: string, now = Date.now()): QuotaReport {
 }
 
 function cleanEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
-	delete env.GEMINI_API_KEY;
-	delete env.GOOGLE_API_KEY;
-	return env;
+	// A Google-login quota query must not see an API key from the environment: agy would use the key and describe the
+	// key's project, not the account that serves turns. `withoutApiKeys` drops every letter case, because Windows
+	// environment names are case-insensitive and `gemini_api_key` would reach agy as GEMINI_API_KEY.
+	// FILE_STORAGE_ENV is deliberately NOT added here: that marker is what makes agy swap the keyring for a
+	// per-directory token file (the extra-account path), and this query must read the default account's own login.
+	return withoutApiKeys({ ...process.env, ...extra });
 }
+
+export interface QuotaSpawnOptions {
+	stdio: ["ignore", "pipe", "pipe"];
+	env: NodeJS.ProcessEnv;
+	windowsHide: boolean;
+}
+
+/** Replacement for `child_process.spawn`; tests drive a fake CLI through it. */
+export type QuotaSpawn = (executable: string, args: string[], options: QuotaSpawnOptions) => ChildProcess;
+
+const defaultSpawn: QuotaSpawn = (executable, args, options) => spawn(executable, args, options);
 
 export interface FetchQuotaOptions {
 	command?: string;
+	/** Account identity, never an agy flag: absent for the default (keyring) account, the extra account's own state
+	 *  dir otherwise. `agy usage --json` rejects `--gemini-dir`, so this value only tells two accounts apart. */
 	geminiDir?: string;
+	/** The account's sign-in mode. Omitted means Google, the only mode a subscription report can describe. */
+	authMode?: AuthMode;
 	env?: Record<string, string>;
 	timeoutMs?: number;
 	signal?: AbortSignal;
+	/** Test seam: replaces `child_process.spawn` with a fake CLI. */
+	spawn?: QuotaSpawn;
+}
+
+/** Why this account's subscription quota cannot be reported, or undefined when `agy usage --json` describes it.
+ *
+ *  The subcommand always reads the machine's default Google sign-in from agy's keyring. An extra account is an agy
+ *  process with its own `--gemini-dir` and the FILE_STORAGE_ENV marker, and an API-key account is a different ACP auth
+ *  method in a different agy dir; `agy usage` can address neither, so a report for them would be the default account's
+ *  quota wearing their name. Unavailable is the honest answer. */
+export function quotaUnavailableReason(opts: FetchQuotaOptions = {}): string | undefined {
+	if (opts.geminiDir) {
+		return "`agy usage --json` cannot be scoped to an extra account (it accepts no --gemini-dir), so its report would describe the machine's default Google login";
+	}
+	if ((opts.authMode ?? "google") === "api-key") {
+		return "an API-key account has no subscription quota; `agy usage --json` would report the machine's default Google login instead";
+	}
+	return undefined;
 }
 
 const cacheByKey = new Map<string, QuotaReport>();
 const inflightByKey = new Map<string, Promise<QuotaReport>>();
 
+/** Everything that decides which account a report belongs to (command, account, sign-in mode). One account's report
+ *  can never answer another account's request, including the other sign-in mode of the same account. */
 function cacheKey(opts: FetchQuotaOptions): string {
-	return `${opts.command ?? "agy"}::${opts.geminiDir ?? "default"}`;
+	return `${opts.command ?? "agy"}::${opts.geminiDir ?? "default"}::${opts.authMode ?? "google"}`;
 }
 
 export function getCachedQuota(opts: FetchQuotaOptions = {}, maxAgeMs = QUOTA_CACHE_TTL_MS): QuotaReport | undefined {
+	if (quotaUnavailableReason(opts)) return undefined;
 	const report = cacheByKey.get(cacheKey(opts));
 	if (!report) return undefined;
 	if (Date.now() - report.fetchedAt > maxAgeMs) return undefined;
@@ -149,99 +193,158 @@ export function getCachedQuota(opts: FetchQuotaOptions = {}, maxAgeMs = QUOTA_CA
 }
 
 export function setCachedQuota(report: QuotaReport | undefined, opts: FetchQuotaOptions = {}): void {
+	// An unaddressable account has no report to store; a stale one must never be resurrected for it either.
+	if (report && quotaUnavailableReason(opts)) return;
 	const key = cacheKey(opts);
 	if (report) cacheByKey.set(key, report);
 	else cacheByKey.delete(key);
 }
 
-/** Fetch live subscription quota via `agy --print /usage --output-format json`.
- *  Deduplicates concurrent spawns for the same account key. */
-export async function fetchQuota(opts: FetchQuotaOptions = {}): Promise<QuotaReport> {
-	const key = cacheKey(opts);
-	const existing = inflightByKey.get(key);
-	if (existing) return existing;
-
-	const run = (async (): Promise<QuotaReport> => {
-		const exe = await findAgyCommand(opts.command ?? "agy");
-		if (!exe) throw new Error(`agy executable not found (${opts.command ?? "agy"})`);
-		const args = ["--print", "/usage", "--output-format", "json"];
-		if (opts.geminiDir) args.push("--gemini-dir", opts.geminiDir);
-
-		const stdout = await new Promise<string>((resolve, reject) => {
-			const child = spawn(exe, args, {
-				stdio: ["ignore", "pipe", "pipe"],
-				env: cleanEnv(opts.env),
-				windowsHide: true,
-			});
-			let out = "";
-			let err = "";
-			let settled = false;
-			const finish = (fn: () => void) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timer);
-				opts.signal?.removeEventListener("abort", onAbort);
-				fn();
-			};
-			const onAbort = () => {
-				try {
-					child.kill();
-				} catch {
-					/* ignore */
-				}
-				finish(() => reject(new Error("quota query aborted")));
-			};
-			const timer = setTimeout(() => {
-				try {
-					child.kill();
-				} catch {
-					/* ignore */
-				}
-				finish(() => reject(new Error(`agy /usage timed out after ${Math.round((opts.timeoutMs ?? QUOTA_TIMEOUT_MS) / 1000)}s`)));
-			}, opts.timeoutMs ?? QUOTA_TIMEOUT_MS);
-			timer.unref();
-			opts.signal?.addEventListener("abort", onAbort, { once: true });
-
-			child.stdout?.on("data", (chunk: Buffer) => {
-				if (out.length < QUOTA_MAX_BYTES) out += chunk.toString("utf8");
-			});
-			child.stderr?.on("data", (chunk: Buffer) => {
-				if (err.length < 16_384) err += chunk.toString("utf8");
-			});
-			child.on("error", (e) => finish(() => reject(e)));
-			child.on("close", (code) => {
-				if (code !== 0 && !out.trim()) {
-					finish(() => reject(new Error(`agy /usage exited with code ${code ?? "?"}${err.trim() ? `: ${err.trim().slice(0, 200)}` : ""}`)));
-					return;
-				}
-				finish(() => resolve(out));
-			});
-		});
-
-		const report = parseQuotaJson(stdout);
-		cacheByKey.set(key, report);
-		return report;
-	})();
-
-	inflightByKey.set(key, run);
-	try {
-		return await run;
-	} finally {
-		if (inflightByKey.get(key) === run) inflightByKey.delete(key);
-	}
+/** Everything that can change the answer (the account identity above plus the extra environment the CLI sees) and
+ *  the timeout that bounds it. A caller never joins a query whose answer or budget would differ, so two callers with
+ *  the same key share exactly one spawn. The caller's signal is deliberately NOT part of the key: one consumer's
+ *  abort must not cancel the query another consumer is waiting for. */
+function queryKey(opts: FetchQuotaOptions): string {
+	const env = opts.env
+		? Object.keys(opts.env)
+				.sort()
+				.map((name) => `${name}=${opts.env?.[name] ?? ""}`)
+				.join(",")
+		: "";
+	return `${cacheKey(opts)}::${env}::${opts.timeoutMs ?? QUOTA_TIMEOUT_MS}`;
 }
 
-/** Pick the quota group matching a model id (Claude/GPT vs Gemini). */
+function abortError(): Error {
+	const error = new Error("quota query aborted");
+	error.name = "AbortError";
+	return error;
+}
+
+/** One consumer's abortable view of a shared result. Aborting it rejects only this caller: the query itself is not tied
+ *  to any single caller's signal, so a pi session that cancels its status refresh cannot fail another session's. */
+function abortableView<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return shared;
+	if (signal.aborted) return Promise.reject(abortError());
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = (): void => {
+			signal.removeEventListener("abort", onAbort);
+			reject(abortError());
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		shared.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error: unknown) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
+async function runQuery(opts: FetchQuotaOptions): Promise<QuotaReport> {
+	const command = opts.command ?? "agy";
+	const exe = await findAgyCommand(command);
+	if (!exe) throw new Error(`agy executable not found (${command})`);
+	// Free subcommand: no turn, no tokens, and it answers while the quota is exhausted.
+	const args = ["usage", "--json"];
+	const timeoutMs = opts.timeoutMs ?? QUOTA_TIMEOUT_MS;
+
+	const stdout = await new Promise<string>((resolve, reject) => {
+		const child = (opts.spawn ?? defaultSpawn)(exe, args, {
+			stdio: ["ignore", "pipe", "pipe"],
+			env: cleanEnv(opts.env),
+			windowsHide: true,
+		});
+		// Identity at spawn time: after an exit, teardown may re-signal the PID only if it still proves this image.
+		trackSpawnedIdentity(child, exe);
+		let out = "";
+		let err = "";
+		let settled = false;
+		let timer: NodeJS.Timeout | undefined;
+		const finish = (fn: () => void) => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			fn();
+		};
+		timer = setTimeout(() => {
+			// The whole tree, not child.kill(): agy starts helpers, and only taskkill /T /F (with the identity check
+			// inside the helper) reaps them on Windows. Teardown also destroys the stdio it owns.
+			void terminateProcessTree(child);
+			finish(() => reject(new Error(`agy usage timed out after ${timeoutMs}ms`)));
+		}, timeoutMs);
+		timer.unref();
+
+		child.stdout?.on("data", (chunk: Buffer) => {
+			if (out.length < QUOTA_MAX_BYTES) out += chunk.toString("utf8");
+		});
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (err.length < 16_384) err += chunk.toString("utf8");
+		});
+		child.on("error", (e) => finish(() => reject(e)));
+		child.on("close", (code, signal) => {
+			// Process status wins: a well-formed payload on stdout never excuses a failed run.
+			if (code !== 0) {
+				const status = code !== null ? `code ${code}` : `signal ${signal ?? "?"}`;
+				const detail = err.trim() ? `: ${err.trim().slice(0, 200)}` : "";
+				finish(() => reject(new Error(`agy usage exited with ${status}${detail}`)));
+				return;
+			}
+			finish(() => resolve(out));
+		});
+	});
+
+	return parseQuotaJson(stdout);
+}
+
+/** Fetch live subscription quota via `agy usage --json` for the single account the subcommand can address.
+ *  Deduplicates concurrent spawns for the same query key; each caller keeps its own abortable view. */
+export async function fetchQuota(opts: FetchQuotaOptions = {}): Promise<QuotaReport> {
+	const unavailable = quotaUnavailableReason(opts);
+	if (unavailable) throw new Error(`quota unavailable: ${unavailable}`);
+	// Before anything else: a caller that already gave up must not spawn, join an in-flight query or fill the cache.
+	if (opts.signal?.aborted) throw abortError();
+
+	const key = queryKey(opts);
+	let shared = inflightByKey.get(key);
+	if (!shared) {
+		const created = runQuery(opts).then((report) => {
+			// Only a successful query updates the cache: a failed, timed-out or unparsable run never poisons the TTL.
+			cacheByKey.set(cacheKey(opts), report);
+			return report;
+		});
+		shared = created;
+		inflightByKey.set(key, created);
+		const cleanup = () => {
+			if (inflightByKey.get(key) === created) inflightByKey.delete(key);
+		};
+		void created.then(cleanup, cleanup);
+	}
+	return abortableView(shared, opts.signal);
+}
+
+/** Pick the quota group matching a model id (Claude/GPT vs Gemini). An unmatched family is unavailable: another
+ *  family's buckets (typically a depleted Gemini group on a Claude turn) would describe the wrong quota. */
 export function selectQuotaGroup(report: QuotaReport, modelId?: string): QuotaGroup | undefined {
 	if (report.groups.length === 0) return undefined;
 	if (!modelId) return report.groups[0];
 	const lower = modelId.toLowerCase();
 	const isThirdParty = lower.includes("claude") || lower.includes("gpt");
-	const matched = report.groups.find((g) => {
+	return report.groups.find((g) => {
 		const gLower = g.name.toLowerCase();
 		return isThirdParty ? gLower.includes("claude") || gLower.includes("gpt") : gLower.includes("gemini");
 	});
-	return matched ?? report.groups[0];
+}
+
+/** Round a remaining fraction for display only. Every decision above (severity, limitReached, reset choice) reads the
+ *  exact fraction; here a bucket with any quota left renders at least 1% remaining and at most 99% used, so 0.4%
+ *  cannot look exhausted and the chip and the usage snapshot always add up to 100. Only an exact zero renders 0%. */
+function remainingPercent(fraction: number): number {
+	if (fraction <= 0) return 0;
+	return Math.max(1, Math.min(100, Math.round(fraction * 100)));
 }
 
 /** Build HTTP-style telemetry headers for Pi's `options.onResponse` hook. */
@@ -255,7 +358,7 @@ export function buildQuotaHeaders(report: QuotaReport | undefined, modelId?: str
 	if (!group) return headers;
 	for (const b of group.buckets) {
 		if (b.disabled) continue;
-		const pct = Math.round(b.remainingFraction * 100);
+		const pct = remainingPercent(b.remainingFraction);
 		const key = `x-antigravity-quota-${b.window}`;
 		headers[key] = String(pct);
 		if (b.resetTime) headers[`${key}-reset`] = b.resetTime;
@@ -274,7 +377,7 @@ export function formatQuotaReport(report: QuotaReport, label = "agy"): string {
 		lines.push(`  ${g.name}`);
 		for (const b of g.buckets) {
 			if (b.disabled) continue;
-			const pct = Math.round(b.remainingFraction * 100);
+			const pct = remainingPercent(b.remainingFraction);
 			const reset = b.resetTime ? ` · resets ${b.resetTime}` : "";
 			lines.push(`    ${b.window.padEnd(7)} ${String(pct).padStart(3)}% remaining${reset}`);
 		}
@@ -317,15 +420,19 @@ export function formatQuotaStatus(report: QuotaReport, modelId?: string, prefix 
 
 	const fiveHour = active.find((b) => b.window === "5h");
 	const weekly = active.find((b) => b.window === "weekly");
-	const fiveHourPct = fiveHour ? Math.round(fiveHour.remainingFraction * 100) : undefined;
-	const weeklyPct = weekly ? Math.round(weekly.remainingFraction * 100) : undefined;
-	if (fiveHourPct === undefined && weeklyPct === undefined) return undefined;
+	const fiveHourFraction = fiveHour?.remainingFraction;
+	const weeklyFraction = weekly?.remainingFraction;
+	if (fiveHourFraction === undefined && weeklyFraction === undefined) return undefined;
 
-	const values = [fiveHourPct, weeklyPct].filter((v): v is number => v !== undefined);
-	const minPct = Math.min(...values);
-	const severity: QuotaSeverity = minPct === 0 ? "exhausted" : minPct <= QUOTA_LOW_THRESHOLD_PCT ? "low" : "ok";
+	// Severity reads the exact fractions; the percentages below are display only.
+	const fractions = [fiveHourFraction, weeklyFraction].filter((v): v is number => v !== undefined);
+	const minFraction = Math.min(...fractions);
+	const severity: QuotaSeverity =
+		minFraction <= 0 ? "exhausted" : minFraction <= QUOTA_LOW_THRESHOLD_PCT / 100 ? "low" : "ok";
+	const fiveHourPct = fiveHourFraction !== undefined ? remainingPercent(fiveHourFraction) : undefined;
+	const weeklyPct = weeklyFraction !== undefined ? remainingPercent(weeklyFraction) : undefined;
 
-	const resetSource = fiveHourPct === 0 ? fiveHour : weeklyPct === 0 ? weekly : fiveHour ?? weekly;
+	const resetSource = fiveHourFraction === 0 ? fiveHour : weeklyFraction === 0 ? weekly : fiveHour ?? weekly;
 	const shortReset = severity === "exhausted" ? formatShortReset(resetSource?.resetTime) : undefined;
 	const lowTag = severity === "low" ? " low" : "";
 	const resetSuffix = shortReset ? ` · resets ${shortReset}` : "";
@@ -392,7 +499,8 @@ export function toGentleUsage(
 	plan = "antigravity",
 ): GentleProviderUsage {
 	const activeGroup = activeModelId ? selectQuotaGroup(report, activeModelId) : undefined;
-	const selectedGroups = activeGroup ? [activeGroup] : report.groups;
+	// An active model whose family no group describes stays empty: no limits means no chip, not another family's.
+	const selectedGroups = activeModelId ? (activeGroup ? [activeGroup] : []) : report.groups;
 
 	const limits: GentleUsageLimit[] = [];
 	for (const group of selectedGroups) {
@@ -401,7 +509,7 @@ export function toGentleUsage(
 		activeBuckets.sort((a, b) => WINDOW_SPEC[a.window]!.order - WINDOW_SPEC[b.window]!.order);
 		const windows: GentleUsageWindow[] = activeBuckets.map((b) => {
 			const spec = WINDOW_SPEC[b.window]!;
-			const usedPercent = Math.max(0, Math.min(100, Math.round((1 - b.remainingFraction) * 100)));
+			const usedPercent = 100 - remainingPercent(b.remainingFraction);
 			const parsedReset = b.resetTime ? Date.parse(b.resetTime) : Number.NaN;
 			return {
 				label: spec.label,

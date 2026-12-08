@@ -13,7 +13,9 @@ import {
 	GENTLE_USAGE_SOURCE_SCHEMA,
 	getCachedQuota,
 	QuotaAlertTracker,
+	quotaUnavailableReason,
 	toGentleUsage,
+	type FetchQuotaOptions,
 	type QuotaReport,
 } from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
@@ -49,7 +51,7 @@ const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "models", label: "models [id]", description: "List the models an account offers" },
 	{ value: "reset", label: "reset [id|all]", description: "Stop agy process(es) and forget pooled sessions" },
 	{ value: "doctor", label: "doctor [id]", description: "Sanitized handshake, host, compatibility and model report" },
-	{ value: "quota", label: "quota [id]", description: "Show live Antigravity subscription quota (5h and weekly limits, 0 tokens)" },
+	{ value: "quota", label: "quota [id]", description: "Show live subscription quota for the default account (5h and weekly limits, 0 tokens)" },
 	{ value: "help", label: "help", description: "Show the command list" },
 ];
 
@@ -57,6 +59,17 @@ const USAGE = `Usage: /agy-native [${COMMANDS.map((command) => command.label).jo
 const QUOTA_STATUS_KEY = "agy-quota";
 
 type ModelRef = { provider?: string; id?: string } | undefined;
+
+/** The quota query identity of a runtime: its command, the account marker (absent for the default keyring account)
+ *  and its sign-in mode. `agy usage --json` can only address the default account in Google mode; every other scope
+ *  answers `quotaUnavailableReason` and publishes nothing. */
+function quotaOptionsFor(targetRuntime: AgyRuntime): FetchQuotaOptions {
+	return {
+		command: targetRuntime.config.command,
+		geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
+		authMode: targetRuntime.authMode,
+	};
+}
 
 function resolveAccountForModel(
 	manager: AccountManager,
@@ -67,7 +80,9 @@ function resolveAccountForModel(
 	const accountId = manager.resolve(provider);
 	if (!accountId) return undefined;
 	const runtime = manager.runtimeFor(accountId);
-	if (!runtime || runtime.authMode === "api-key") return undefined;
+	if (!runtime) return undefined;
+	// An API-key account has no subscription quota and `agy usage` cannot be scoped to an extra account: no chip.
+	if (quotaUnavailableReason(quotaOptionsFor(runtime))) return undefined;
 	const prefix = accountId === DEFAULT_ACCOUNT ? "agy" : `agy(${runtime.account?.alias ?? accountId})`;
 	return { accountId, runtime, prefix };
 }
@@ -91,11 +106,8 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		if (typeof pi.events?.emit !== "function") return;
 		const emitFor = (provider: string, targetRuntime: AgyRuntime): void => {
 			if (onlyProvider && provider !== onlyProvider) return;
-			if (targetRuntime.authMode === "api-key") return;
-			const quotaOpts = {
-				command: targetRuntime.config.command,
-				geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
-			};
+			const quotaOpts = quotaOptionsFor(targetRuntime);
+			if (quotaUnavailableReason(quotaOpts)) return;
 			pi.events.emit(
 				GENTLE_USAGE_SOURCE_EVENT,
 				createGentleUsageSource({
@@ -131,10 +143,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 			}
 			return;
 		}
-		const quotaOpts = {
-			command: target.runtime.config.command,
-			geminiDir: target.runtime.account ? target.runtime.stateDir : undefined,
-		};
+		const quotaOpts = quotaOptionsFor(target.runtime);
 		const apply = (report: QuotaReport): void => {
 			if (seq !== statusSeq) return;
 			const snapshot = formatQuotaStatus(report, model?.id, target.prefix);
@@ -413,12 +422,16 @@ export async function handle(
 			const id = first ? need() : DEFAULT_ACCOUNT;
 			const targetRuntime = manager.runtimeFor(id);
 			if (!targetRuntime) throw new Error(`account "${id}" is disabled or unavailable`);
-			const report = await fetchQuota({
-				command: targetRuntime.config.command,
-				geminiDir: targetRuntime.account ? targetRuntime.stateDir : undefined,
-			});
+			const label = id === DEFAULT_ACCOUNT ? "agy" : `agy-${targetRuntime.account?.alias ?? id}`;
+			const quotaOpts = quotaOptionsFor(targetRuntime);
+			const unavailable = quotaUnavailableReason(quotaOpts);
+			if (unavailable) {
+				say(`pi-antigravity-native: no subscription quota for ${label}: ${unavailable}`, "warning");
+				return;
+			}
+			const report = await fetchQuota(quotaOpts);
 			callbacks?.onQuotaFetched?.();
-			say(formatQuotaReport(report, id === DEFAULT_ACCOUNT ? "agy" : `agy-${targetRuntime.account?.alias ?? id}`), "info");
+			say(formatQuotaReport(report, label), "info");
 			return;
 		}
 		case "help":

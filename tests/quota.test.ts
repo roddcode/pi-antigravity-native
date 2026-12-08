@@ -1,18 +1,140 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { getEventListeners } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
 	parseQuotaJson,
 	selectQuotaGroup,
 	buildQuotaHeaders,
+	fetchQuota,
 	formatQuotaReport,
 	formatQuotaStatus,
+	getCachedQuota,
+	setCachedQuota,
 	toGentleUsage,
 	createGentleUsageSource,
 	GENTLE_USAGE_SOURCE_EVENT,
 	GENTLE_USAGE_SOURCE_SCHEMA,
 	QuotaAlertTracker,
+	type QuotaSpawn,
 } from "../src/quota.ts";
 import { detectHost, isGentleShellHost, sanitizePath } from "../src/doctor.ts";
+
+// Fake `agy usage --json` driven by the environment of the quota subprocess: a real child process, so exit status,
+// timing, stdio and the Windows process tree are what the tests observe. `QUOTA_FAKE_MODE=hang` leaves a grandchild
+// behind on purpose, which only a tree teardown removes.
+const FAKE_AGY = `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+
+const mode = process.env.QUOTA_FAKE_MODE ?? "ok";
+const payload = process.env.QUOTA_FAKE_PAYLOAD ?? "";
+const answer = () => {
+	process.stdout.write(payload);
+	process.exitCode = mode === "exit7" ? 7 : 0;
+};
+
+if (mode === "hang") {
+	let grand;
+	if (process.platform === "win32") {
+		grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore", windowsHide: true });
+	}
+	if (process.env.QUOTA_FAKE_PIDS) writeFileSync(process.env.QUOTA_FAKE_PIDS, JSON.stringify({ root: process.pid, grand: grand?.pid }));
+	setTimeout(() => {}, 60_000);
+} else if (mode === "late") {
+	setTimeout(answer, 400);
+} else {
+	answer();
+}
+`;
+
+/** A `usage --json` payload with one Gemini bucket per entry, in the order given. */
+function usagePayload(buckets: { window: string; fraction: number; reset?: string }[], group = "Gemini Models"): string {
+	return JSON.stringify({
+		conversation_id: "",
+		status: "SUCCESS",
+		num_turns: 0,
+		usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, total_tokens: 0 },
+		command: {
+			name: "usage",
+			data: {
+				groups: [
+					{
+						name: group,
+						buckets: buckets.map((b, i) => ({
+							id: `${group}-${b.window}-${i}`,
+							name: b.window,
+							window: b.window,
+							remaining_fraction: b.fraction,
+							...(b.reset ? { reset_time: b.reset } : {}),
+						})),
+					},
+				],
+			},
+		},
+	});
+}
+
+interface FakeAgy {
+	command: string;
+	/** Every argv the quota query handed to spawn, in call order. */
+	spawns: { exe: string; args: string[] }[];
+	spawn: QuotaSpawn;
+	pids: string;
+}
+
+/** Runs `fn` against a real fake CLI. Temp state lives outside the worktree and is removed afterwards. */
+async function withFakeAgy(fn: (fake: FakeAgy) => Promise<void>): Promise<void> {
+	const dir = await mkdtemp(path.join(os.tmpdir(), "agy-quota-test-"));
+	const script = path.join(dir, "fake-agy.mjs");
+	await writeFile(script, FAKE_AGY, "utf8");
+	const spawns: { exe: string; args: string[] }[] = [];
+	const spawnImpl: QuotaSpawn = (exe, args, options) => {
+		spawns.push({ exe, args: [...args] });
+		return spawn(process.execPath, [script, ...args], options);
+	};
+	try {
+		await fn({ command: process.execPath, spawns, spawn: spawnImpl, pids: path.join(dir, "pids.json") });
+	} finally {
+		setCachedQuota(undefined, { command: process.execPath });
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function readPids(file: string, timeoutMs = 5_000): Promise<{ root: number; grand?: number }> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		try {
+			return JSON.parse(await readFile(file, "utf8")) as { root: number; grand?: number };
+		} catch {
+			if (Date.now() > deadline) throw new Error(`fake agy never wrote ${file}`);
+			await sleep(50);
+		}
+	}
+}
+
+function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function waitUntilGone(pid: number, timeoutMs: number): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (!isAlive(pid)) return true;
+		await sleep(50);
+	}
+	return !isAlive(pid);
+}
 
 const SAMPLE_USAGE_PAYLOAD = JSON.stringify({
 	conversation_id: "",
@@ -248,6 +370,204 @@ test("createGentleUsageSource: builds a valid gentle-pi:usage-source/v1 descript
 		loadReport: async () => { throw new Error("offline"); },
 	});
 	assert.equal(await failing.fetch(undefined, fetch, 6000), undefined);
+});
+
+test("fetchQuota: the default Google account queries the free `agy usage --json` and publishes that report", async () => {
+	await withFakeAgy(async (fake) => {
+		const opts = {
+			command: fake.command,
+			authMode: "google" as const,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) },
+			spawn: fake.spawn,
+		};
+		const report = await fetchQuota(opts);
+		assert.equal(report.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+		// The free subcommand, never `--print /usage`: no turn is spent and no account dir is invented.
+		assert.deepEqual(fake.spawns.map((call) => call.args), [["usage", "--json"]]);
+		assert.equal(fake.spawns[0]!.exe, fake.command);
+
+		const cached = getCachedQuota({ command: fake.command, authMode: "google" });
+		assert.equal(cached?.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+	});
+});
+
+test("fetchQuota: an extra account or an API-key runtime is unavailable, spawns nothing and publishes nothing", async () => {
+	await withFakeAgy(async (fake) => {
+		const extraAccount = {
+			command: fake.command,
+			geminiDir: path.join(os.tmpdir(), "agy-extra-account-state"),
+			authMode: "google" as const,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) },
+			spawn: fake.spawn,
+		};
+		const apiKeyRuntime = {
+			command: fake.command,
+			authMode: "api-key" as const,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) },
+			spawn: fake.spawn,
+		};
+		await assert.rejects(fetchQuota(extraAccount), /quota unavailable/);
+		await assert.rejects(fetchQuota(apiKeyRuntime), /quota unavailable/);
+		assert.deepEqual(fake.spawns, []);
+
+		// Neither scope can be cached, so neither can produce headers or a chip.
+		const report = parseQuotaJson(SAMPLE_USAGE_PAYLOAD);
+		setCachedQuota(report, extraAccount);
+		setCachedQuota(report, apiKeyRuntime);
+		assert.equal(getCachedQuota(extraAccount), undefined);
+		assert.equal(getCachedQuota(apiKeyRuntime), undefined);
+		assert.equal(buildQuotaHeaders(getCachedQuota(apiKeyRuntime), "gemini-4-neon")["x-antigravity-quota-5h"], undefined);
+
+		// The default Google report is visible, and it never answers another account's or sign-in mode's request.
+		setCachedQuota(report, { command: fake.command });
+		assert.ok(getCachedQuota({ command: fake.command }));
+		assert.equal(getCachedQuota(extraAccount), undefined);
+		assert.equal(getCachedQuota(apiKeyRuntime), undefined);
+		assert.equal(getCachedQuota({ command: fake.command, geminiDir: path.join(os.tmpdir(), "agy-other-account-state") }), undefined);
+	});
+});
+
+test("selectQuotaGroup: an unmatched model family is unavailable instead of borrowing another group", () => {
+	const geminiOnly = parseQuotaJson(usagePayload([
+		{ window: "5h", fraction: 0, reset: "2026-12-07T09:25:03Z" },
+		{ window: "weekly", fraction: 0.12, reset: "2026-12-12T23:29:22Z" },
+	]));
+	// A Claude request has no Claude/GPT group here: the depleted Gemini group must not answer for it.
+	assert.equal(selectQuotaGroup(geminiOnly, "claude-opus-5-5"), undefined);
+	assert.equal(buildQuotaHeaders(geminiOnly, "claude-opus-5-5")["x-antigravity-quota-5h"], undefined);
+	assert.equal(formatQuotaStatus(geminiOnly, "claude-opus-5-5"), undefined);
+	assert.equal(toGentleUsage(geminiOnly, "agy", "claude-opus-5-5").limits.length, 0);
+
+	// Correctly matched groups are preserved, with and without an active model.
+	const both = parseQuotaJson(SAMPLE_USAGE_PAYLOAD);
+	assert.equal(selectQuotaGroup(both, "claude-opus-5-5")?.name, "Claude and GPT models");
+	assert.equal(selectQuotaGroup(both, "gemini-4-neon")?.name, "Gemini Models");
+	assert.equal(toGentleUsage(both, "agy", "claude-opus-5-5").limits[0]!.name, "claude/gpt");
+});
+
+test("quota fidelity: 0.4% remaining is low, not exhausted and not 100% used; a true zero still is exhausted", () => {
+	const almostGone = parseQuotaJson(usagePayload([
+		{ window: "5h", fraction: 0.004, reset: "2026-12-07T09:25:03Z" },
+		{ window: "weekly", fraction: 0.563, reset: "2026-12-12T23:29:22Z" },
+	]));
+	const status = formatQuotaStatus(almostGone, "gemini-4-neon");
+	assert.ok(status);
+	assert.equal(status.severity, "low");
+	assert.equal(status.text, "agy · gemini low 1% · 56% week");
+
+	const usage = toGentleUsage(almostGone, "agy");
+	const fiveHour = usage.limits[0]!.windows.find((w) => w.label === "5h");
+	assert.ok(fiveHour);
+	assert.equal(fiveHour.usedPercent, 99);
+	assert.equal(usage.limits[0]!.limitReached, false);
+	// Both renderings describe the same bucket: what is not used is still remaining.
+	assert.equal(status.fiveHourPct! + fiveHour.usedPercent, 100);
+	assert.ok(formatQuotaReport(almostGone).includes("  1% remaining"));
+
+	// A true zero is still exhausted and still sets limitReached.
+	const gone = parseQuotaJson(usagePayload([
+		{ window: "5h", fraction: 0, reset: "2026-12-07T09:25:03Z" },
+		{ window: "weekly", fraction: 0.563, reset: "2026-12-12T23:29:22Z" },
+	]));
+	const goneStatus = formatQuotaStatus(gone, "gemini-4-neon");
+	assert.equal(goneStatus?.severity, "exhausted");
+	assert.equal(goneStatus?.fiveHourPct, 0);
+	const goneUsage = toGentleUsage(gone, "agy");
+	assert.equal(goneUsage.limits[0]!.limitReached, true);
+	assert.equal(goneUsage.limits[0]!.windows.find((w) => w.label === "5h")?.usedPercent, 100);
+
+	// Severity uses the exact fraction, not the rounded text: 20.04% remaining is above the 20% low threshold.
+	const justAbove = parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.2004 }]));
+	assert.equal(formatQuotaStatus(justAbove, "gemini-4-neon")?.severity, "ok");
+	const justBelow = parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.1996 }]));
+	assert.equal(formatQuotaStatus(justBelow, "gemini-4-neon")?.severity, "low");
+});
+
+test("fetchQuota: an already-aborted request rejects before spawning and caches nothing", async () => {
+	await withFakeAgy(async (fake) => {
+		const controller = new AbortController();
+		controller.abort();
+		const opts = {
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) },
+			signal: controller.signal,
+			spawn: fake.spawn,
+		};
+		await assert.rejects(fetchQuota(opts), /quota query aborted/);
+		assert.deepEqual(fake.spawns, []);
+		assert.equal(getCachedQuota({ command: fake.command }), undefined);
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+	});
+});
+
+test("fetchQuota: aborting one consumer of a shared query never cancels the other", async () => {
+	await withFakeAgy(async (fake) => {
+		const env = { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) };
+		const controller = new AbortController();
+		const aborting = fetchQuota({ command: fake.command, env, signal: controller.signal, spawn: fake.spawn });
+		const patient = fetchQuota({ command: fake.command, env, spawn: fake.spawn });
+		setTimeout(() => controller.abort(), 50);
+		await assert.rejects(aborting, /quota query aborted/);
+		const report = await patient;
+		assert.equal(report.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+		assert.equal(fake.spawns.length, 1);
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+		assert.equal(getCachedQuota({ command: fake.command })?.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+	});
+});
+
+test("fetchQuota: callers with a different env or timeout never share one in-flight query", async () => {
+	await withFakeAgy(async (fake) => {
+		const spawn = fake.spawn;
+		const [first, second] = await Promise.all([
+			fetchQuota({ command: fake.command, env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) }, spawn }),
+			fetchQuota({ command: fake.command, env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.55 }]) }, spawn }),
+		]);
+		assert.equal(first.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+		assert.equal(second.groups[0]!.buckets[0]!.remainingFraction, 0.55);
+		assert.equal(fake.spawns.length, 2);
+
+		// Same env, different timeout: the short budget must not adopt the long caller's query (nor the reverse).
+		fake.spawns.length = 0;
+		const env = { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.9 }]) };
+		const patient = fetchQuota({ command: fake.command, env, timeoutMs: 5_000, spawn });
+		const impatient = fetchQuota({ command: fake.command, env, timeoutMs: 100, spawn });
+		await assert.rejects(impatient, /agy usage timed out/);
+		assert.equal((await patient).groups[0]!.buckets[0]!.remainingFraction, 0.9);
+		assert.equal(fake.spawns.length, 2);
+	});
+});
+
+test("fetchQuota: process status wins over a valid-looking payload and a failed query is never cached", async () => {
+	await withFakeAgy(async (fake) => {
+		const payload = usagePayload([{ window: "5h", fraction: 0.42 }]);
+		assert.equal(parseQuotaJson(payload).groups[0]!.buckets[0]!.remainingFraction, 0.42); // stdout alone would parse
+		const opts = { command: fake.command, env: { QUOTA_FAKE_MODE: "exit7", QUOTA_FAKE_PAYLOAD: payload }, spawn: fake.spawn };
+		await assert.rejects(fetchQuota(opts), /agy usage exited with code 7/);
+		assert.equal(getCachedQuota({ command: fake.command }), undefined);
+	});
+});
+
+test("fetchQuota: a timeout tears down the whole child tree and leaves no listener or cache entry", { timeout: 30_000 }, async () => {
+	await withFakeAgy(async (fake) => {
+		const controller = new AbortController();
+		const opts = {
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "hang", QUOTA_FAKE_PIDS: fake.pids },
+			timeoutMs: 500,
+			signal: controller.signal,
+			spawn: fake.spawn,
+		};
+		await assert.rejects(fetchQuota(opts), /agy usage timed out/);
+		assert.equal(getCachedQuota({ command: fake.command }), undefined);
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+		const pids = await readPids(fake.pids);
+		assert.ok(await waitUntilGone(pids.root, 10_000), "the query process is gone");
+		if (process.platform === "win32" && pids.grand !== undefined) {
+			// A bare child.kill() leaves this one behind; only a tree teardown removes it.
+			assert.ok(await waitUntilGone(pids.grand, 10_000), "the query process tree is gone");
+		}
+	});
 });
 
 test("QuotaAlertTracker: warns once per downward threshold transition and resets on recovery or explicit reset", () => {
