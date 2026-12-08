@@ -175,8 +175,10 @@ test("parseQuotaJson: tolerates leading warning lines before JSON", () => {
 });
 
 test("parseQuotaJson: rejects invalid JSON and ERROR status", () => {
-	assert.throws(() => parseQuotaJson("not json"));
-	assert.throws(() => parseQuotaJson(JSON.stringify({ status: "ERROR", command: { name: "usage", data: { groups: [] } } })));
+	assert.throws(() => parseQuotaJson("not json"), { message: "agy usage --json did not return valid JSON" });
+	assert.throws(() => parseQuotaJson(JSON.stringify({ status: "ERROR", command: { name: "usage", data: { groups: [] } } })), {
+		message: "agy usage --json reported status ERROR",
+	});
 });
 
 test("selectQuotaGroup & buildQuotaHeaders: picks Gemini vs Claude bucket accurately", () => {
@@ -199,6 +201,7 @@ test("selectQuotaGroup & buildQuotaHeaders: picks Gemini vs Claude bucket accura
 test("formatQuotaReport: formats concise human-readable report", () => {
 	const report = parseQuotaJson(SAMPLE_USAGE_PAYLOAD);
 	const text = formatQuotaReport(report, "agy");
+	assert.equal(text.split("\n")[0], "pi-antigravity-native quota · agy (reported by agy usage --json)");
 	assert.ok(text.includes("Gemini Models"));
 	assert.ok(text.includes("90% remaining"));
 	assert.ok(text.includes("Claude and GPT models"));

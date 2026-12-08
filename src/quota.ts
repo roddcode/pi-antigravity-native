@@ -86,7 +86,7 @@ function parseGroup(v: unknown): QuotaGroup | undefined {
 	return { name, description: asStr(o.description), buckets };
 }
 
-/** Parse `agy --print /usage --output-format json` stdout into a typed QuotaReport. */
+/** Parse `agy usage --json` stdout into a typed QuotaReport. */
 export function parseQuotaJson(text: string, now = Date.now()): QuotaReport {
 	const trimmed = text.trim();
 	// Tolerate leading non-JSON lines (e.g., startup warnings) by locating the last JSON line if needed.
@@ -106,20 +106,20 @@ export function parseQuotaJson(text: string, now = Date.now()): QuotaReport {
 			}
 		}
 	}
-	if (!payload) throw new Error("agy /usage did not return valid JSON");
+	if (!payload) throw new Error("agy usage --json did not return valid JSON");
 	const inner = payload.event !== undefined ? asObj(payload.result) : payload;
-	if (!inner) throw new Error("agy /usage envelope carried no result object");
+	if (!inner) throw new Error("agy usage --json envelope carried no result object");
 	const status = (firstStr(inner, ["status"]) ?? "").toUpperCase();
 	if (status !== "" && status !== "SUCCESS" && status !== "OK") {
-		throw new Error(`agy /usage reported status ${status}`);
+		throw new Error(`agy usage --json reported status ${status}`);
 	}
 	const command = asObj(inner.command);
 	if (!command || command.name !== "usage") {
-		throw new Error("payload is not a /usage command result");
+		throw new Error("payload is not an agy usage --json command result");
 	}
 	const data = asObj(command.data) ?? asObj(inner.data);
 	const rawGroups = data && Array.isArray(data.groups) ? data.groups : undefined;
-	if (!rawGroups) throw new Error("no quota groups in /usage payload");
+	if (!rawGroups) throw new Error("no quota groups in agy usage --json payload");
 	const groups = rawGroups.map(parseGroup).filter((g): g is QuotaGroup => g !== undefined);
 	if (groups.length === 0) throw new Error("no quota groups returned");
 	return { source: "reported", fetchedAt: now, groups };
@@ -379,7 +379,7 @@ export function buildQuotaHeaders(report: QuotaReport | undefined, modelId?: str
 
 /** Render a concise, sanitized human-readable quota report for `/agy-native quota`. */
 export function formatQuotaReport(report: QuotaReport, label = "agy"): string {
-	const lines = [`pi-antigravity-native quota · ${label} (reported by agy /usage)`];
+	const lines = [`pi-antigravity-native quota · ${label} (reported by agy usage --json)`];
 	for (const g of report.groups) {
 		lines.push(`  ${g.name}`);
 		for (const b of g.buckets) {
