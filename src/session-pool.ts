@@ -144,6 +144,9 @@ export class SessionPool {
 	readonly #options: PoolOptions;
 	readonly #entries = new Set<Entry>();
 	#process: AcpProcess | undefined;
+	/** A process quarantined after a turn on it ignored its cancel (see drainProcess): nothing new is admitted to it,
+	 *  and it is stopped once the turns already running there end. */
+	#draining: { process: AcpProcess; done: Promise<void>; release: () => void; retiring: boolean } | undefined;
 	#starting: Promise<AcpProcess> | undefined;
 	#startingProc: AcpProcess | undefined;
 	/** `#generation` when `#starting` began; a later bump means that start is being torn down. */
@@ -225,6 +228,12 @@ export class SessionPool {
 	// ---- process -----------------------------------------------------------------------------------------------
 
 	async #ensureProcess(): Promise<AcpProcess> {
+		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-agy-bridge is shut down");
+		// A quarantined process takes no new work: wait for it to retire, then start its replacement. Waiting here instead
+		// of running a second agy lasts as long as the turns already admitted to it: whatever deadline each of those already
+		// carried (the silence guard, pi's request timeout) ends it. Idle retained sessions were dropped when the drain
+		// began, so they cannot hold it.
+		while (this.#draining) await this.#draining.done;
 		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-agy-bridge is shut down");
 		if (this.#process?.alive) return this.#process;
 		// A start whose generation was bumped (an aborted discovery tore it down, or a reset) is failing on its way out;
@@ -664,6 +673,8 @@ export class SessionPool {
 		entry.timer = undefined;
 		const locks = this.#locks;
 		if (locks) void this.#track(locks.release(entry.acpSessionId));
+		// The last turn admitted to a quarantined process has just left: retire it.
+		this.#checkDrain();
 	}
 
 	/** Reattach a continued pi session to the agy conversation that already holds its prefix (a previous process, a pi
@@ -893,7 +904,8 @@ export class SessionPool {
 
 	#finish(entry: Entry, outcome: LeaseOutcome): void {
 		entry.busy = false;
-		const healthy = entry.process.alive && this.#process === entry.process && this.#open;
+		// A quarantined process never retains a session, even one admitted just before the quarantine landed.
+		const healthy = entry.process.alive && this.#process === entry.process && this.#open && this.#draining?.process !== entry.process;
 		const stale = entry.stale || this.#invalidatedSince(entry.piSessionId, entry.leasedAtSeq);
 		if (outcome.reusable && healthy && !stale && entry.piSessionId) {
 			entry.chain = outcome.chain;
@@ -977,6 +989,7 @@ export class SessionPool {
 		this.#generation += 1;
 		if (this.#idleTimer) clearTimeout(this.#idleTimer);
 		this.#idleTimer = undefined;
+		this.#releaseDrain();
 		for (const entry of [...this.#entries]) this.#forget(entry);
 		const starting = this.#startingProc;
 		if (starting) void this.#track(starting.dispose());
@@ -984,6 +997,53 @@ export class SessionPool {
 		if (this.#starting) await this.#starting.catch(() => undefined);
 		await Promise.allSettled([...this.#closing, ...this.#recording]);
 		await this.#locks?.releaseAll();
+	}
+
+	/** Quarantine a process whose turn ignored its cancel: no new work is admitted to it (`#ensureProcess` waits for its
+	 *  replacement), the sessions already serving it finish under their own deadlines, and it is stopped once they end.
+	 *  Killing it here would abort every healthy turn sharing the process. Idle retained sessions are dropped at once:
+	 *  they cannot serve new work on a quarantined process and must not keep it alive. */
+	drainProcess(proc: AcpProcess, reason: string): void {
+		if (this.#draining || !proc.alive || this.#process !== proc) return;
+		let release: () => void = () => undefined;
+		const done = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.#draining = { process: proc, done, release, retiring: false };
+		this.#options.log?.(`agy acp draining (${reason})`);
+		for (const entry of [...this.#entries]) {
+			if (entry.process !== proc) continue;
+			if (entry.busy) entry.stale = true;
+			else this.#evict(entry);
+		}
+		this.#checkDrain();
+		this.#touch();
+	}
+
+	/** Stop a quarantined process once its already-admitted turns are gone. Idle retained sessions were dropped when the
+	 *  drain began, so they cannot hold it open. */
+	#checkDrain(): void {
+		const drain = this.#draining;
+		if (!drain || drain.retiring) return;
+		for (const entry of this.#entries) if (entry.process === drain.process && entry.busy) return;
+		drain.retiring = true;
+		const stopped =
+			this.#process === drain.process
+				? this.#track(this.#stopProcess("a turn ignored its cancel"))
+				: this.#track(drain.process.dispose());
+		void stopped.then(() => {
+			if (this.#draining === drain) this.#draining = undefined;
+			drain.release();
+			this.#touch();
+		});
+	}
+
+	/** Drop the quarantine state: admissions waiting for the retired process continue (start its replacement or refuse). */
+	#releaseDrain(): void {
+		const drain = this.#draining;
+		if (!drain) return;
+		this.#draining = undefined;
+		drain.release();
 	}
 
 	/** Kill one specific agy process that stopped answering (a turn ignored its cancel). Other turns on it fail with
@@ -998,6 +1058,7 @@ export class SessionPool {
 		this.#generation += 1; // a start in progress will notice and dispose its own process
 		if (this.#idleTimer) clearTimeout(this.#idleTimer);
 		this.#idleTimer = undefined;
+		this.#releaseDrain();
 		this.resetDiscovery();
 		for (const entry of [...this.#entries]) this.#forget(entry);
 		await this.#stopProcess("reset");

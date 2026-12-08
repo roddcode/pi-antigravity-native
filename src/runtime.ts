@@ -358,7 +358,7 @@ export class AgyRuntime {
 			this.trace(`identity: UNRESOLVED account ${account.id}: agy's log stated neither token storage, an email nor a signed-out result`);
 			throw new AgyError(
 				"spawn",
-				`agy spawn failed: could not confirm which account agy serves for account ${account.id}: its log reported neither per-account token storage, an authenticated email nor a signed-out result, so whether it would use the account's own login or the default keyring is unknown; retry, and ${login} if this repeats`,
+				`agy spawn failed: could not confirm which account agy serves for account ${account.id}: its log reported neither per-account token storage, an authenticated email nor a signed-out result, so whether it would use the account's own login or the default keyring is unknown; retry, and run /agy-native login ${account.id} if this repeats`,
 			);
 		}
 		if (!identity.fileStorage) {

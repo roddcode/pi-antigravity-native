@@ -12,6 +12,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - **Quota lifecycle:** an already-aborted caller rejects before spawning, each consumer keeps its own abortable view over one shared query, the deduplication key covers account, environment and timeout but never a caller's signal, process status wins over a valid-looking payload, and a timeout tears down the whole child process tree.
 - **Account identity:** an extra account whose `agy` log states neither token storage, an email nor a signed-out result now fails retryably as an unknown identity, instead of being recorded as a compatibility failure that killed a healthy process and hid the account for five minutes.
 - **Process teardown:** POSIX children are detached into their own process group so teardown reaches their descendants; Windows still uses `taskkill /T`.
+- **Tool cancellation:** when `agy` ignores a tool-turn cancel, Pi still receives `toolUse`. The bridge drops the affected session, lets concurrent turns finish, and replaces the process before admitting new work.
 - **Lifecycle and diagnostics:** the ACP handshake advertises this package's version instead of the upstream `0.5.3`; `doctor` redacts only complete home-path prefixes; the cross-process prune throttle is an exclusive claim, so a burst cannot make every process prune at once; a stopped pool no longer reports a dead process's handshake.
 
 ### Changed
@@ -19,7 +20,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - Compatibility baseline recorded for `agy 1.5.26` (additive only against `1.5.25`: two `mcpCapabilities.http` capabilities).
 
 ### Known limitations
-- A tool call whose `session/cancel` is ignored past the grace period leaves an unobserved `agy` turn on a shared process until that process is retired.
+- When a tool cancel is ignored, new work waits for the retiring process. The drain can last as long as those turns keep running; it adds no deadline. The behavior has been tested with fake ACP, not a live `agy` turn.
 - The conversation-store step check assumes a dense, zero-based `idx`; no `<sessionId>.db` fixture proves it.
 - API-key mode proves the key is advertised and accepted, not that it served the process.
 - Resume, conversation recording, the idle reaper and TTL trimming remain untested end to end. Prune throttling and failed-walk handling have focused tests; the integration suite does not exercise startup pruning.

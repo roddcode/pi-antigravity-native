@@ -23,6 +23,13 @@ function extractPromptText(params) {
 		.join("\n");
 }
 
+/** Only the newest input of a prompt: a replayed history also carries earlier scenario markers. */
+function extractLatestText(params) {
+	const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
+	const texts = blocks.map((b) => (typeof b?.text === "string" ? b.text : ""));
+	return texts.filter(Boolean).at(-1) ?? "";
+}
+
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 rl.on("line", (line) => {
@@ -110,6 +117,7 @@ rl.on("line", (line) => {
 	if (method === "session/prompt") {
 		const sid = params?.sessionId;
 		const text = extractPromptText(params);
+		const latest = extractLatestText(params);
 
 		if (text.includes("[SCENARIO:QUOTA]")) {
 			send({
@@ -155,6 +163,34 @@ rl.on("line", (line) => {
 				activeCancels.delete(sid);
 				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled", usage: { inputTokens: 100, outputTokens: 20 } } });
 			});
+			return;
+		}
+
+		// A tool call whose cancel is ignored: no cancel handler is registered, so the prompt stays open until the process
+		// dies. The bridge must hand the tool call to pi anyway and quarantine this process (S13).
+		if (latest.includes("[SCENARIO:WEDGED_TOOL]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to read README." } });
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `WEDGED_SESSION ${sid}\n<pi_tool_call name="read">{"path":"README.md"}</pi_tool_call>` },
+			});
+			return;
+		}
+
+		// A healthy turn that answers late, so a peer cancelled at a tool call is still running on the same process.
+		if (latest.includes("[SCENARIO:SLOW_OK]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Working..." } });
+			setTimeout(() => {
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `SLOW_OK pid=${process.pid} sid=${sid}` } });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5 } } });
+			}, 1_500);
+			return;
+		}
+
+		// Which OS process served this session (assertions about quarantine and replacement).
+		if (latest.includes("[SCENARIO:PID_REPORT]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `PidReport pid=${process.pid} sid=${sid}` } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
 			return;
 		}
 

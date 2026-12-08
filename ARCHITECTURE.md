@@ -48,7 +48,7 @@
 
 ## Known gaps
 
-- **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period during a tool call, the session is not reused, but the `agy` turn can keep running unobserved on a shared process until that process is retired. A safe fix needs pool-level quarantine; killing the process inline would fail every other session on it.
+- **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period, Pi still receives `toolUse`, and the bridge discards the affected session. The shared process stops accepting work and retires after already-running turns finish. New requests can wait for as long as those turns keep running; the drain adds no deadline. This behavior is verified with fake ACP, not a live `agy` cancel.
 - **Conversation-store step check:** `checkConversation` compares a `COUNT(*)` against `WHERE idx >= ?`, which is only correct for a dense, zero-based `idx`. No `<sessionId>.db` fixture proves it (GAP).
 - **API-key post-start proof:** API-key mode checks that `gemini-api-key` is advertised and accepted, not that the key, rather than the keyring login, served the process.
 - **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0`. It does not exercise persisted resume, conversation recording, the idle reaper, TTL trimming or startup pruning. The prune throttle and failed-walk cleanup do have focused tests (`tests/prune.test.ts`).

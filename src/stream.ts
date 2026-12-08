@@ -686,6 +686,12 @@ async function run(
 			}
 		}
 
+		// agy ignored the cancel of a completed tool call: pi still gets the tool, but that process now holds a turn nobody
+		// will observe. Quarantine it instead of killing the healthy turns sharing it: no new work is admitted to it, the
+		// turns already running finish under their own deadlines, and it is stopped once they drain.
+		if (turn.wedged && turn.cancelReason === "tool") {
+			runtime.pool.drainProcess(lease.process, "tool call cancelled and agy ignored the cancel");
+		}
 		const mapped = turn.cancelReason === "tool" ? { stop: "toolUse" as StopReason } : stopFromResult(turn.result?.stopReason, translator.toolCalled);
 		if (mapped.stop === "error") throw new AgyError("other", mapped.error ?? "agy turn failed");
 		if (!translator.producedOutput) {

@@ -28,6 +28,7 @@ const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown
 async function withRuntime(
 	fn: (runtime: AgyRuntime, home: string) => Promise<void>,
 	runtimeOptions: Partial<RuntimeOptions> = {},
+	env: Record<string, string> = {},
 ): Promise<void> {
 	const home = await mkdtemp(path.join(os.tmpdir(), "agy-int-test-"));
 	const runtime = new AgyRuntime({
@@ -35,6 +36,7 @@ async function withRuntime(
 			PI_AGY_COMMAND: process.execPath,
 			PI_AGY_HOME: home,
 			PI_AGY_RESUME: "0",
+			...env,
 		},
 		pool: {
 			buildArgs: () => [FAKE_ACP],
@@ -53,6 +55,20 @@ async function collectEvents(stream: ReturnType<ReturnType<typeof makeStreamAgy>
 	const events = [];
 	for await (const e of stream) events.push(e);
 	return events;
+}
+
+/** Await one promise with a deadline, so a broken bound fails this test instead of hanging the suite. */
+async function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const deadline = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms}ms`)), ms);
+		timer.unref();
+	});
+	try {
+		return await Promise.race([work, deadline]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
 
 /** `MODEL` with a foreign identity: what a host mis-dispatch hands to the Antigravity handler. */
@@ -142,6 +158,8 @@ test("ACP integration: tool call cancels ACP turn (nothing parked) and reuses se
 		// Session must be pooled (idle=1, busy=0) while pi executes the tool.
 		assert.equal(runtime.pool.status().idle, 1);
 		assert.equal(runtime.pool.status().busy, 0);
+		// An answered cancel is not a quarantine: the shared process keeps serving.
+		const pid = runtime.pool.status().pid;
 
 		// Second request carries toolResult and continues cleanly.
 		const events2 = await collectEvents(
@@ -167,6 +185,7 @@ test("ACP integration: tool call cancels ACP turn (nothing parked) and reuses se
 		assert.equal(done2.reason, "stop");
 		const text2 = done2.message.content.filter((b) => b.type === "text").map((b) => b.text).join("");
 		assert.ok(text2.includes("Tool result received cleanly."));
+		assert.equal(runtime.pool.status().pid, pid, "an answered tool cancel keeps the shared process");
 	});
 });
 
@@ -184,6 +203,8 @@ test("ACP adversarial: user abort mid-reasoning cancels cleanly without poisonin
 		const err = events.find((e) => e.type === "error");
 		assert.ok(err && err.type === "error");
 		assert.equal(err.reason, "aborted");
+		// An answered abort is not a quarantine either.
+		const pid = runtime.pool.status().pid;
 
 		// Next turn on same session recovers cleanly.
 		const events2 = await collectEvents(
@@ -196,6 +217,7 @@ test("ACP adversarial: user abort mid-reasoning cancels cleanly without poisonin
 		const done2 = events2.find((e) => e.type === "done");
 		assert.ok(done2 && done2.type === "done");
 		assert.equal(done2.reason, "stop");
+		assert.equal(runtime.pool.status().pid, pid, "an answered abort keeps the shared process");
 	});
 });
 
@@ -472,6 +494,9 @@ test("ACP adversarial: an unresolved account identity is not recorded as a compa
 			// Nothing was observed about token storage, so the guard must not assert the keyring fallback it never saw.
 			assert.doesNotMatch(message, /did not switch to per-account token storage/);
 			assert.match(message, /could not confirm/i);
+			// The retry hint must name a command this bridge actually registers.
+			assert.match(message, /\/agy-native login work/);
+			assert.doesNotMatch(message, /\/agy-bridge login/);
 			// An unknown identity is not a compat isolation verdict: the account stays offered, not hidden for 5 minutes.
 			const state = await readFile(path.join(home, "accounts", "work", "state.json"), "utf8").catch(() => "");
 			assert.doesNotMatch(state, /unusable/);
@@ -537,4 +562,111 @@ test("ACP lifecycle: a stopped pool process reports no handshake", async () => {
 		assert.equal(stopped.alive, false);
 		assert.equal(stopped.init, undefined, "a stopped process must not keep reporting a handshake");
 	});
+});
+
+test("ACP adversarial: a tool cancel agy ignores quarantines that process and keeps a healthy peer", async () => {
+	await withRuntime(
+		async (runtime) => {
+			const streamAgy = makeStreamAgy(runtime);
+			// A retained session from an earlier turn on the same process: it must not keep that process alive.
+			const retained = await collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:THINK] warm the shared process", timestamp: Date.now() }]), {
+					sessionId: "sess-retained",
+				}),
+			);
+			assert.equal(retained.at(-1)?.type, "done");
+			assert.equal(runtime.pool.status().idle, 1, "the earlier turn left a retained idle session");
+			const wedgedPid = runtime.pool.status().pid;
+			assert.equal(typeof wedgedPid, "number", "one process serves every session");
+
+			// The wedged turn and a healthy peer are both admitted to that process; the wedge lands while the peer runs.
+			const firstMsg = { role: "user" as const, content: "[SCENARIO:WEDGED_TOOL] inspect README", timestamp: Date.now() };
+			const wedgedTurn = collectEvents(streamAgy(MODEL, ctx([firstMsg]), { sessionId: "sess-wedged" }));
+			const peerTurn = collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:SLOW_OK] healthy peer", timestamp: Date.now() }]), {
+					sessionId: "sess-peer",
+				}),
+			);
+			const wedgedEvents = await withDeadline(wedgedTurn, 10_000, "the wedged tool turn");
+			assert.ok(runtime.pool.status().busy >= 1, "the healthy peer is still running when the wedged turn returns");
+			const done1 = wedgedEvents.find((event) => event.type === "done");
+			assert.ok(done1 && done1.type === "done");
+			assert.equal(done1.reason, "toolUse", "the tool call still reaches pi: nothing is parked");
+			const toolCall = done1.message.content.find((block) => block.type === "toolCall");
+			assert.ok(toolCall && toolCall.type === "toolCall");
+			const wedgedSession = /WEDGED_SESSION (\S+)/.exec(visibleText(done1.message))?.[1];
+			assert.ok(wedgedSession, "the fake named the ACP session whose cancel it ignored");
+
+			// New work for the wedged pi session must not land on that process: it waits for the peer to drain it.
+			const replacementTurn = collectEvents(
+				streamAgy(
+					MODEL,
+					ctx([
+						firstMsg,
+						done1.message,
+						{
+							role: "toolResult",
+							toolCallId: toolCall.id,
+							toolName: "read",
+							content: [{ type: "text", text: "[SCENARIO:PID_REPORT]" }],
+							isError: false,
+							timestamp: Date.now(),
+						},
+					]),
+					{ sessionId: "sess-wedged" },
+				),
+			);
+			const peerEvents = await withDeadline(peerTurn, 10_000, "the healthy peer");
+			const peerDone = peerEvents.find((event) => event.type === "done");
+			assert.ok(peerDone && peerDone.type === "done", "the healthy peer is not aborted by the quarantine");
+			assert.equal(peerDone.reason, "stop");
+			assert.match(
+				visibleText(peerDone.message),
+				new RegExp(`pid=${wedgedPid}\\b`),
+				"the peer's already-admitted turn stayed on the shared process",
+			);
+
+			const replacementEvents = await withDeadline(replacementTurn, 10_000, "the replacement turn");
+			const done2 = replacementEvents.find((event) => event.type === "done");
+			assert.ok(done2 && done2.type === "done");
+			assert.equal(done2.reason, "stop");
+			const report = /PidReport pid=(\d+) sid=(\S+)/.exec(visibleText(done2.message));
+			assert.ok(report, "the replacement turn reports the process that served it");
+			assert.notEqual(Number(report[1]), wedgedPid, "no new work lands on the quarantined process");
+			assert.notEqual(report[2], wedgedSession, "the wedged ACP session is never reused");
+			assert.equal(runtime.pool.status().pid, Number(report[1]), "the pool now serves from the replacement process");
+
+			// Tracked shutdown must stay bounded even though the wedged prompt never settled.
+			const stopping = Date.now();
+			await withDeadline(runtime.dispose(), 10_000, "shutdown after a wedged turn");
+			assert.ok(Date.now() - stopping < 10_000);
+			assert.equal(runtime.pool.status().alive, false);
+		},
+		{},
+		{ PI_AGY_CANCEL_GRACE_MS: "500" },
+	);
+});
+
+test("ACP lifecycle: shutdown during a quarantine stays bounded", async () => {
+	await withRuntime(
+		async (runtime) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const wedged = collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:WEDGED_TOOL]", timestamp: Date.now() }]), { sessionId: "sess-wedged-stop" }),
+			);
+			const peer = collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:SLOW_OK]", timestamp: Date.now() }]), { sessionId: "sess-peer-stop" }),
+			);
+			await withDeadline(wedged, 10_000, "the wedged turn");
+			// The quarantine keeps the peer's admitted turn running; shutdown must still end in bounded time.
+			const stopping = Date.now();
+			await withDeadline(runtime.dispose(), 10_000, "shutdown during quarantine");
+			assert.ok(Date.now() - stopping < 10_000);
+			assert.equal(runtime.pool.status().alive, false);
+			const peerEvents = await withDeadline(peer, 10_000, "the shutdown peer turn");
+			assert.ok(peerEvents.length > 0, "a turn cut off by shutdown ends instead of hanging");
+		},
+		{},
+		{ PI_AGY_CANCEL_GRACE_MS: "50" },
+	);
 });
