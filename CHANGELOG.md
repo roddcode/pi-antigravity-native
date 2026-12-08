@@ -22,7 +22,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - A tool call whose `session/cancel` is ignored past the grace period leaves an unobserved `agy` turn on a shared process until that process is retired.
 - The conversation-store step check assumes a dense, zero-based `idx`; no `<sessionId>.db` fixture proves it.
 - API-key mode proves the key is advertised and accepted, not that it served the process.
-- Resume, conversation recording, the idle reaper, TTL trimming and pruning have no executable coverage: the integration suite runs with `PI_AGY_RESUME=0`.
+- Resume, conversation recording, the idle reaper and TTL trimming remain untested end to end. Prune throttling and failed-walk handling have focused tests; the integration suite does not exercise startup pruning.
 - POSIX process-group teardown is wired and unit-tested but not executed on this machine; CI must confirm the real descendant kill.
 
 ## [0.1.0] - 2026-12-07

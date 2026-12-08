@@ -4,7 +4,7 @@ Trust boundaries, credential handling, execution limits, and diagnostic redactio
 
 ## Threat model
 
-`pi-antigravity-native` spawns Google's local `agy` binary (`agy acp` and `agy --print /usage`), exchanges JSON-RPC messages over stdio, and forwards model output into Pi Coding Agent.
+`pi-antigravity-native` uses Google's local `agy` binary. It exchanges JSON-RPC messages over stdio with `agy acp` and forwards model output into Pi Coding Agent. It queries default-account subscription quota separately with `agy usage --json`.
 
 Primary risks:
 1. **Unintended native tool execution by `agy`:** `agy` ships with built-in file and shell tools.

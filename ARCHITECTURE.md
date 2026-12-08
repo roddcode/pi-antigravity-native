@@ -51,7 +51,7 @@
 - **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period during a tool call, the session is not reused, but the `agy` turn can keep running unobserved on a shared process until that process is retired. A safe fix needs pool-level quarantine; killing the process inline would fail every other session on it.
 - **Conversation-store step check:** `checkConversation` compares a `COUNT(*)` against `WHERE idx >= ?`, which is only correct for a dense, zero-based `idx`. No `<sessionId>.db` fixture proves it (GAP).
 - **API-key post-start proof:** API-key mode checks that `gemini-api-key` is advertised and accepted, not that the key, rather than the keyring login, served the process.
-- **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0`, so resume, conversation recording, the idle reaper, TTL trimming and pruning have no executable coverage.
+- **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0`. It does not exercise persisted resume, conversation recording, the idle reaper, TTL trimming or startup pruning. The prune throttle and failed-walk cleanup do have focused tests (`tests/prune.test.ts`).
 - **POSIX teardown:** process-group teardown is wired and unit-tested on Windows; the real descendant kill is not executed here and depends on CI.
 - **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, and there is no dedicated automated test for a disconnect immediately after a mutating tool call.
 - **Standalone Pi live run:** live verification has been run on Gentle Shell (CLI/Desktop); standalone Pi (`1.7.x` / `1.8.x`) live verification is still pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
