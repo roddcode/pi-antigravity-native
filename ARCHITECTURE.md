@@ -8,15 +8,15 @@
 |---|---|
 | `src/index.ts` | Extension entry, `/agy-native` command surface, session lifecycle hooks (`session_start`, `session_shutdown`) |
 | `src/provider.ts` | Pi `createProvider` wiring, cheap startup `check`, `fetchModels`, `refreshModels` |
-| `src/stream.ts` | Per-turn ACP prompt execution, `agent_thought_chunk` → `thinking_*` mapping, tool-call cancellation, `onResponse` telemetry headers |
+| `src/stream.ts` | Per-turn ACP prompt execution, provider/account route guard that refuses a foreign model before the transcript is read, `agent_thought_chunk` → `thinking_*` mapping, tool-call cancellation, `onResponse` telemetry headers |
 | `src/tool-protocol.ts` | Chunk-invariant `<pi_tool_call>` streaming parser, untrusted tool-output backtick fencing, cycle/BigInt-safe JSON |
 | `src/native-tools.ts` | Translates `agy` default-agent tool calls (`read_file`, `write_file`, `edit_file`, `run_command`, etc.) into native Pi tool calls |
 | `src/session-pool.ts` | Shared `agy acp` process lifecycle, warm session reuse (LRU pool up to 8 sessions), SQLite `session/resume`, idle reaper |
 | `src/conversation-lock.ts` | Cross-process exclusive lock files (`<id>.lock`) with stale-PID takeover guard |
 | `src/conversation-store.ts` | Read-only `node:sqlite` inspection of `agy` step counts and silent backend retry detection |
-| `src/quota.ts` | Live subscription quota via `agy --print /usage --output-format json` (0 tokens), TTL cache, in-flight deduplication, `onResponse` headers |
+| `src/quota.ts` | Subscription quota from the free `agy usage --json` (default Google account only; an extra account or an API-key account reports unavailable), exact-fraction decisions with display-only rounding, TTL cache, in-flight deduplication, `onResponse` headers |
 | `src/doctor.ts` | Sanitized diagnostics with host detection (`Pi`, `Gentle Shell`, `Gentle Shell Desktop RPC`) |
-| `src/acp/*` | NDJSON JSON-RPC transport, frame size guard, Windows/POSIX process-tree kill, isolated staging dir (`toolPermission: "strict"`) |
+| `src/acp/*` | NDJSON JSON-RPC transport, frame size guard, Windows `taskkill /T` and POSIX process-group teardown, isolated staging dir (`toolPermission: "strict"`) |
 | `src/account-manager.ts`, `src/accounts.ts` | Multi-account isolation (`agy-<alias>`), identity verification, optional Gemini API-key mode |
 | `src/ui/menu.ts`, `src/ui/panel.ts` | TUI overlay with automatic `ui.select`/`ui.input`/`ui.confirm` fallback for RPC/headless hosts |
 | `compat/*` | Free drift probe (`compat/probe-cli.ts`), committed `agy` baselines, version matrix (`compat/matrix.json`) |
@@ -44,12 +44,17 @@
 | Stale-PID lock takeover yields strictly one winner; atomic writes never corrupt JSON | Concurrency & atomic-write unit tests | `tests/conversation-lock.test.ts` |
 | Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract | `tests/quota.test.ts`, `src/quota.ts` |
 | Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
-| Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.25.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
+| Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.26.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
 
 ## Known gaps
 
-- **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, but there is no dedicated automated test for a disconnect immediately after a mutating tool call (tracked for `v0.1.0`).
-- **Standalone Pi live run:** Live verification has been run on Gentle Shell (CLI/Desktop); standalone Pi (`1.7.x` / `1.8.x`) live verification is still pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
+- **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period during a tool call, the session is not reused, but the `agy` turn can keep running unobserved on a shared process until that process is retired. A safe fix needs pool-level quarantine; killing the process inline would fail every other session on it.
+- **Conversation-store step check:** `checkConversation` compares a `COUNT(*)` against `WHERE idx >= ?`, which is only correct for a dense, zero-based `idx`. No `<sessionId>.db` fixture proves it (GAP).
+- **API-key post-start proof:** API-key mode checks that `gemini-api-key` is advertised and accepted, not that the key, rather than the keyring login, served the process.
+- **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0`, so resume, conversation recording, the idle reaper, TTL trimming and pruning have no executable coverage.
+- **POSIX teardown:** process-group teardown is wired and unit-tested on Windows; the real descendant kill is not executed here and depends on CI.
+- **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, and there is no dedicated automated test for a disconnect immediately after a mutating tool call.
+- **Standalone Pi live run:** live verification has been run on Gentle Shell (CLI/Desktop); standalone Pi (`1.7.x` / `1.8.x`) live verification is still pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).
 
 ## Upgrading `agy` baselines
 

@@ -34,7 +34,7 @@ Requires Node.js `>= 22.19.0`, a signed-in Google Antigravity CLI (`agy >= 1.5.1
 After installing, open Pi or Gentle Shell and verify the setup:
 
 1. Run `/agy-native doctor` to check the `agy` handshake, host detection, and advertised models.
-2. Run `/agy-native quota` to inspect your 5-hour and weekly limits (consumes 0 tokens).
+2. Run `/agy-native quota` to inspect the default account's 5-hour and weekly limits (0 tokens: it runs `agy usage --json`, not a turn).
 3. Run `/model` and select an `agy/*` Gemini or Claude model.
 
 ## Why not an MCP-based Antigravity bridge?
@@ -55,7 +55,7 @@ This package is only a model provider bridge. Pi and Gentle Shell continue to ow
 |---|---|
 | `/agy-native` | Interactive accounts & settings menu (TUI) or status summary (RPC/headless) |
 | `/agy-native doctor [id]` | Sanitized host, transport, handshake, compatibility, and model report |
-| `/agy-native quota [id]` | Live 5-hour and weekly quota limits from `agy /usage` (0 tokens) |
+| `/agy-native quota [id]` | 5-hour and weekly limits for the default account, from `agy usage --json` (0 tokens). An extra account or an API-key account reports that its quota is unavailable rather than showing another account's numbers |
 | `/agy-native status` | Process state and pooled session counts per account |
 | `/agy-native accounts` | List configured accounts, providers, and masked emails |
 | `/agy-native add <id> [alias]` | Add an extra Antigravity account (`agy-<alias>`) |
@@ -78,7 +78,8 @@ Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 - **`agy` not found or not signed in:** Confirm `agy --version` works in your shell, sign in with `agy`, and rerun `/agy-native doctor`.
 - **Duplicate or conflicting `agy/*` models:** Uninstall any other Antigravity bridge extension before loading `@roddcode/pi-antigravity-native`.
-- **HTTP 429 / quota exhausted:** Run `/agy-native quota` (0 tokens) to check 5-hour and weekly buckets for Gemini vs Claude/GPT, or add a second account via `/agy-native add`.
+- **HTTP 429 / quota exhausted:** Run `/agy-native quota` (0 tokens) to check 5-hour and weekly buckets for Gemini vs Claude/GPT on the default account, or add a second account via `/agy-native add`.
+- **`Antigravity rejected this model route. Nothing was sent to agy.`:** a model whose provider or API does not belong to the Antigravity account was handed to the bridge and refused before anything ran. Re-select an `agy/*` model; the message keeps the attempted `provider`, `api` and `model` for diagnosis.
 - **Stuck session after an interrupted turn:** Run `/agy-native reset` (or `/agy-native reset all`) to terminate background `agy` processes and clear pooled sessions.
 
 ## Documentation

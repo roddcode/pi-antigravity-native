@@ -19,6 +19,7 @@ Primary risks:
 - **Environment scrubbing:** `GEMINI_API_KEY` and `GOOGLE_API_KEY` are stripped from every Google-login `agy` process (`withoutApiKeys` in `src/accounts.ts`, `cleanEnv` in `src/quota.ts`).
 - **Explicit API-key mode:** Only when a user explicitly configures a key via `/agy-native apikey` is it stored in a user-only file inside that account's isolated `gemini-apikey/` directory and never logged.
 - **Stream routing guard:** The bridge rejects requests unless both the model's provider and API IDs match the runtime's account. It checks before reading the request context or acquiring an ACP session. The check cannot distinguish registrations that use identical IDs.
+- **Quota scope:** Subscription quota is reported only for the account `agy usage --json` can address, the default account in Google sign-in mode, and the cache is keyed by account and sign-in mode. An extra account or an API-key account reports quota as unavailable instead of showing the machine's default login.
 - **Multi-account identity guard:** Extra accounts verify `agy`'s startup log confirms file-based token storage and the expected email before serving any turn (fail-closed).
 
 ### 2. Native tool permission fence
