@@ -20,6 +20,7 @@ import {
 	GENTLE_USAGE_SOURCE_SCHEMA,
 	QuotaAlertTracker,
 	type QuotaSpawn,
+	type QuotaSpawnOptions,
 } from "../src/quota.ts";
 import { detectHost, isGentleShellHost, sanitizePath } from "../src/doctor.ts";
 
@@ -38,11 +39,8 @@ const answer = () => {
 };
 
 if (mode === "hang") {
-	let grand;
-	if (process.platform === "win32") {
-		grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore", windowsHide: true });
-	}
-	if (process.env.QUOTA_FAKE_PIDS) writeFileSync(process.env.QUOTA_FAKE_PIDS, JSON.stringify({ root: process.pid, grand: grand?.pid }));
+	const grand = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore", windowsHide: true });
+	if (process.env.QUOTA_FAKE_PIDS) writeFileSync(process.env.QUOTA_FAKE_PIDS, JSON.stringify({ root: process.pid, grand: grand.pid }));
 	setTimeout(() => {}, 60_000);
 } else if (mode === "late") {
 	setTimeout(answer, 400);
@@ -80,8 +78,8 @@ function usagePayload(buckets: { window: string; fraction: number; reset?: strin
 
 interface FakeAgy {
 	command: string;
-	/** Every argv the quota query handed to spawn, in call order. */
-	spawns: { exe: string; args: string[] }[];
+	/** Every spawn the quota query made, in call order, with the options it was given. */
+	spawns: { exe: string; args: string[]; options: QuotaSpawnOptions }[];
 	spawn: QuotaSpawn;
 	pids: string;
 }
@@ -91,9 +89,9 @@ async function withFakeAgy(fn: (fake: FakeAgy) => Promise<void>): Promise<void> 
 	const dir = await mkdtemp(path.join(os.tmpdir(), "agy-quota-test-"));
 	const script = path.join(dir, "fake-agy.mjs");
 	await writeFile(script, FAKE_AGY, "utf8");
-	const spawns: { exe: string; args: string[] }[] = [];
+	const spawns: { exe: string; args: string[]; options: QuotaSpawnOptions }[] = [];
 	const spawnImpl: QuotaSpawn = (exe, args, options) => {
-		spawns.push({ exe, args: [...args] });
+		spawns.push({ exe, args: [...args], options });
 		return spawn(process.execPath, [script, ...args], options);
 	};
 	try {
@@ -564,12 +562,14 @@ test("fetchQuota: a timeout tears down the whole child tree and leaves no listen
 		await assert.rejects(fetchQuota(opts), /agy usage timed out/);
 		assert.equal(getCachedQuota({ command: fake.command }), undefined);
 		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+		// The root owns a POSIX process group only where one exists: Windows keeps the inherited console and
+		// taskkill /T owns its tree.
+		assert.equal(fake.spawns[0]!.options.detached, process.platform !== "win32");
 		const pids = await readPids(fake.pids);
 		assert.ok(await waitUntilGone(pids.root, 10_000), "the query process is gone");
-		if (process.platform === "win32" && pids.grand !== undefined) {
-			// A bare child.kill() leaves this one behind; only a tree teardown removes it.
-			assert.ok(await waitUntilGone(pids.grand, 10_000), "the query process tree is gone");
-		}
+		// A bare child.kill() leaves this real descendant behind; only a tree/group teardown removes it.
+		assert.notEqual(pids.grand, undefined);
+		assert.ok(await waitUntilGone(pids.grand!, 10_000), "the query process tree is gone");
 	});
 });
 

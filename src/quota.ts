@@ -138,6 +138,8 @@ export interface QuotaSpawnOptions {
 	stdio: ["ignore", "pipe", "pipe"];
 	env: NodeJS.ProcessEnv;
 	windowsHide: boolean;
+	/** POSIX: lead a new process group so timeout teardown reaches agy's helpers. */
+	detached: boolean;
 }
 
 /** Replacement for `child_process.spawn`; tests drive a fake CLI through it. */
@@ -251,12 +253,16 @@ async function runQuery(opts: FetchQuotaOptions): Promise<QuotaReport> {
 	// Free subcommand: no turn, no tokens, and it answers while the quota is exhausted.
 	const args = ["usage", "--json"];
 	const timeoutMs = opts.timeoutMs ?? QUOTA_TIMEOUT_MS;
+	// POSIX: own process group, so the timeout teardown reaches agy's helpers (see terminateProcessTree). Windows
+	// tears down the tree with taskkill /T and `detached` there would only separate the console.
+	const isolateProcessGroup = process.platform !== "win32";
 
 	const stdout = await new Promise<string>((resolve, reject) => {
 		const child = (opts.spawn ?? defaultSpawn)(exe, args, {
 			stdio: ["ignore", "pipe", "pipe"],
 			env: cleanEnv(opts.env),
 			windowsHide: true,
+			detached: isolateProcessGroup,
 		});
 		// Identity at spawn time: after an exit, teardown may re-signal the PID only if it still proves this image.
 		trackSpawnedIdentity(child, exe);
@@ -271,9 +277,10 @@ async function runQuery(opts: FetchQuotaOptions): Promise<QuotaReport> {
 			fn();
 		};
 		timer = setTimeout(() => {
-			// The whole tree, not child.kill(): agy starts helpers, and only taskkill /T /F (with the identity check
-			// inside the helper) reaps them on Windows. Teardown also destroys the stdio it owns.
-			void terminateProcessTree(child);
+			// The whole tree, not child.kill(): agy starts helpers. POSIX signals the group this spawn created; on
+			// Windows only taskkill /T /F (with the identity check inside the helper) reaps them. Teardown also
+			// destroys the stdio it owns.
+			void terminateProcessTree(child, { posixGroup: isolateProcessGroup });
 			finish(() => reject(new Error(`agy usage timed out after ${timeoutMs}ms`)));
 		}, timeoutMs);
 		timer.unref();
