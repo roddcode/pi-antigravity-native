@@ -481,6 +481,15 @@ export function makeStreamAgy(runtime: AgyRuntime) {
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
+		// Reject foreign and stale account routes before run() can read the transcript or acquire a session.
+		const ids = runtime.providerIds;
+		if (model.provider !== ids.provider || model.api !== ids.api) {
+			output.stopReason = "error";
+			output.errorMessage = "Antigravity rejected this model route. Nothing was sent to agy.";
+			stream.push({ type: "error", reason: "error", error: output });
+			stream.end();
+			return stream;
+		}
 		// run() reports every failure through the stream itself. This catch is the last resort for a bug inside its own
 		// error handling: an unhandled rejection here could take down the whole pi process.
 		void run(runtime, model, sourceContext, options, stream, output).catch((error: unknown) => {

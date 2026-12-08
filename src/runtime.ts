@@ -5,13 +5,15 @@ import path from "node:path";
 import {
 	accountPaths,
 	accountProcessPaths,
+	apiIdFor,
 	apiKeyPathsFor,
 	DEFAULT_ACCOUNT,
 	FILE_STORAGE_ENV,
 	maskEmail,
+	nextAccountLog,
+	providerIdFor,
 	readApiKey,
 	withoutApiKeys,
-	nextAccountLog,
 	releaseAccountLog,
 	waitForIdentity,
 	type AccountRecord,
@@ -25,6 +27,7 @@ import { AgyCompatError, assertUsable, deriveFeatures, type AgyFeatures, type Fe
 import { getMatrix } from "./compat/matrix.ts";
 import { loadConfig, type AgyConfig } from "./config.ts";
 import { AgyError, describeError, normalizeAgyError } from "./errors.ts";
+import { DEFAULT_IDS, type ProviderIds } from "./model-catalog.ts";
 import { SessionPool, type HealthEvent, type PoolOptions } from "./session-pool.ts";
 import { readState, writeState, type BridgeState } from "./state.ts";
 import { createTrace, type Trace } from "./trace.ts";
@@ -97,6 +100,13 @@ export class AgyRuntime {
 
 	get accountLabel(): string {
 		return this.#account ? (this.#account.alias ?? this.#account.id) : "default";
+	}
+
+	/** The pi provider and api ids this runtime registers and serves. Derived from the current account, so a model
+	 *  registered under an alias that has since changed no longer matches this runtime. */
+	get providerIds(): ProviderIds {
+		const account = this.#account;
+		return account ? { provider: providerIdFor(account), api: apiIdFor(account) } : DEFAULT_IDS;
 	}
 
 	/** What the last start of an extra-account process proved (email, storage); undefined before the first start. */

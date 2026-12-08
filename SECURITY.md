@@ -18,6 +18,7 @@ Primary risks:
 - **Default account:** Relies on `agy`'s own OS keyring / CLI sign-in. This package never reads, decrypts, stores, or transmits Google OAuth credentials.
 - **Environment scrubbing:** `GEMINI_API_KEY` and `GOOGLE_API_KEY` are stripped from every Google-login `agy` process (`withoutApiKeys` in `src/accounts.ts`, `cleanEnv` in `src/quota.ts`).
 - **Explicit API-key mode:** Only when a user explicitly configures a key via `/agy-native apikey` is it stored in a user-only file inside that account's isolated `gemini-apikey/` directory and never logged.
+- **Stream routing guard:** The bridge rejects requests unless both the model's provider and API IDs match the runtime's account. It checks before reading the request context or acquiring an ACP session. The check cannot distinguish registrations that use identical IDs.
 - **Multi-account identity guard:** Extra accounts verify `agy`'s startup log confirms file-based token storage and the expected email before serving any turn (fail-closed).
 
 ### 2. Native tool permission fence

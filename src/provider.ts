@@ -10,7 +10,7 @@ import {
 	type RefreshModelsContext,
 } from "@earendil-works/pi-ai";
 import { CONFIG_ENV_NAMES } from "./config.ts";
-import { apiIdFor, labelFor, maskEmail, providerIdFor } from "./accounts.ts";
+import { labelFor, maskEmail } from "./accounts.ts";
 import {
 	describeModels,
 	DEFAULT_IDS,
@@ -41,9 +41,7 @@ async function providerEnvironment(ctx: AuthContext): Promise<ProviderEnv | unde
 
 export function createAgyProvider(runtime: AgyRuntime) {
 	const account = runtime.account;
-	const ids: ProviderIds = account
-		? { provider: providerIdFor(account), api: apiIdFor(account), nameSuffix: ` · ${labelFor(account)}` }
-		: DEFAULT_IDS;
+	const ids: ProviderIds = account ? { ...runtime.providerIds, nameSuffix: ` · ${labelFor(account)}` } : DEFAULT_IDS;
 	// Fixed when the provider is registered; a changed sign-in method re-registers the provider (AccountManager).
 	const apiKeyMode = runtime.authMode === "api-key";
 	const accountName = account

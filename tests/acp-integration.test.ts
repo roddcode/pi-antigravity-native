@@ -4,17 +4,30 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Message, TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	type AssistantMessage,
+	type Message,
+	type Model,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { AgyRuntime } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
+import { createAgyProvider } from "../src/provider.ts";
 import { setCachedQuota, parseQuotaJson } from "../src/quota.ts";
 import { STATIC_MODELS } from "../src/model-catalog.ts";
+import type { AccountRecord } from "../src/accounts.ts";
 
 const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
 const MODEL = STATIC_MODELS[0]!;
 const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown as TranscriptContext);
 
-async function withRuntime(fn: (runtime: AgyRuntime, home: string) => Promise<void>): Promise<void> {
+async function withRuntime(
+	fn: (runtime: AgyRuntime, home: string) => Promise<void>,
+	runtimeOptions: { account?: AccountRecord } = {},
+): Promise<void> {
 	const home = await mkdtemp(path.join(os.tmpdir(), "agy-int-test-"));
 	const runtime = new AgyRuntime({
 		env: {
@@ -25,6 +38,7 @@ async function withRuntime(fn: (runtime: AgyRuntime, home: string) => Promise<vo
 		pool: {
 			buildArgs: () => [FAKE_ACP],
 		},
+		...runtimeOptions,
 	});
 	try {
 		await fn(runtime, home);
@@ -38,6 +52,24 @@ async function collectEvents(stream: ReturnType<ReturnType<typeof makeStreamAgy>
 	const events = [];
 	for await (const e of stream) events.push(e);
 	return events;
+}
+
+/** `MODEL` with a foreign identity: what a host mis-dispatch hands to the Antigravity handler. */
+const modelFor = (overrides: Partial<Model<any>>): Model<any> => ({ ...MODEL, ...overrides } as Model<any>);
+
+/** A context that fails the test as soon as anything reads it. */
+function unreadContext(): TranscriptContext {
+	const reject = (what: string): never => {
+		throw new Error(`context ${what} was read before the provider check`);
+	};
+	return new Proxy({} as TranscriptContext, {
+		get: (_target, property) => reject(`property ${String(property)}`),
+		has: () => reject("membership"),
+	});
+}
+
+function visibleText(message: AssistantMessage): string {
+	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
 }
 
 test("ACP integration: native thinking + text streaming + onResponse quota headers", async () => {
@@ -234,5 +266,188 @@ test("ACP adversarial: two concurrent sessions on different tabs stay isolated",
 		assert.ok(t1.includes("Session "));
 		assert.ok(t2.includes("Session "));
 		assert.notEqual(t1, t2, "concurrent tabs must get distinct ACP sessions");
+	});
+});
+
+test("ACP adversarial: provider routing rejects a foreign provider, api and account before ACP", async () => {
+	await withRuntime(async (runtime) => {
+		const streamAgy = makeStreamAgy(runtime);
+		let payloadCalls = 0;
+		const cases = [
+			{ what: "foreign provider", model: modelFor({ provider: "codex", api: "openai-codex-responses", id: "gpt-6.2-sol" }) },
+			{ what: "foreign api", model: modelFor({ provider: "agy", api: "opencode-go-chat", id: "go-coder" }) },
+			{ what: "another account", model: modelFor({ provider: "agy-work", api: "agy-acp-work" }) },
+		];
+		for (const { what, model } of cases) {
+			const events = await collectEvents(
+				streamAgy(model, unreadContext(), {
+					sessionId: "sess-foreign-routing",
+					onPayload: () => {
+						payloadCalls += 1;
+						return undefined;
+					},
+				}),
+			);
+			assert.equal(events.length, 1, `${what}: exactly one terminal event`);
+			const error = events[0];
+			assert.ok(error && error.type === "error", `${what}: terminates as a normal assistant error`);
+			assert.equal(error.reason, "error", `${what}: not an abort`);
+			assert.equal(error.error.provider, model.provider, `${what}: reports the attempted provider`);
+			assert.equal(error.error.api, model.api, `${what}: reports the attempted api`);
+			assert.equal(error.error.model, model.id, `${what}: reports the attempted model`);
+			assert.equal(error.error.content.length, 0, `${what}: no content`);
+			assert.equal(error.error.usage.totalTokens, 0, `${what}: no usage`);
+			assert.equal(error.error.stopReason, "error");
+			assert.equal(error.error.errorMessage, "Antigravity rejected this model route. Nothing was sent to agy.");
+		}
+		assert.equal(payloadCalls, 0, "no payload callback runs for a rejected model");
+		const status = runtime.pool.status();
+		assert.equal(status.pid, undefined, "no agy process was started");
+		assert.equal(status.idle + status.busy, 0, "no ACP session was acquired");
+
+		// The runtime's own model still reaches agy exactly as before.
+		const owned = await collectEvents(
+			streamAgy(MODEL, ctx([{ role: "user", content: "owned route", timestamp: Date.now() }]), { sessionId: "sess-owned-route" }),
+		);
+		const done = owned.find((event) => event.type === "done");
+		assert.ok(done && done.type === "done");
+		assert.equal(done.reason, "stop");
+		assert.match(visibleText(done.message), /^Session .+ ok\.$/);
+	});
+});
+
+test("ACP adversarial: provider routing refuses a stale account alias but accepts the current one", async () => {
+	const account: AccountRecord = { id: "work", alias: "work", enabled: true, createdAt: 0 };
+	await withRuntime(
+		async (runtime) => {
+			const streamAgy = makeStreamAgy(runtime);
+			assert.deepEqual(runtime.providerIds, { provider: "agy-work", api: "agy-acp-work" });
+			runtime.updateAccount({ ...account, alias: "renamed" });
+			assert.deepEqual(runtime.providerIds, { provider: "agy-renamed", api: "agy-acp-renamed" });
+
+			// A model pi registered under the old alias and kept after the rename is not this runtime's route.
+			const stale = modelFor({ provider: "agy-work", api: "agy-acp-work" });
+			const events = await collectEvents(streamAgy(stale, unreadContext(), { sessionId: "sess-stale-alias" }));
+			assert.equal(events.length, 1);
+			const error = events[0];
+			assert.ok(error && error.type === "error");
+			assert.equal(error.reason, "error");
+			assert.equal(error.error.errorMessage, "Antigravity rejected this model route. Nothing was sent to agy.");
+			assert.equal(runtime.pool.status().pid, undefined, "the stale alias never reached agy");
+
+			// The current alias is this runtime's own route: it passes the check and stops only at the aborted signal.
+			const current = modelFor({ provider: "agy-renamed", api: "agy-acp-renamed" });
+			const aborted = new AbortController();
+			aborted.abort();
+			const accepted = await collectEvents(
+				streamAgy(current, unreadContext(), { sessionId: "sess-stale-alias", signal: aborted.signal }),
+			);
+			const acceptedError = accepted[0];
+			assert.ok(acceptedError && acceptedError.type === "error");
+			assert.equal(acceptedError.reason, "aborted", "the current alias is not refused by the routing guard");
+			assert.equal(acceptedError.error.errorMessage, "aborted");
+		},
+		{ account },
+	);
+});
+
+test("ACP integration: quota exhaustion stays isolated from Codex and OpenCode Go replies", async () => {
+	await withRuntime(async (runtime, home) => {
+		const codex = fauxProvider({ provider: "codex", api: "openai-codex-responses", models: [{ id: "gpt-6.2-sol" }] });
+		const openCodeGo = fauxProvider({ provider: "opencode-go", api: "opencode-go-chat", models: [{ id: "go-coder" }] });
+		const agy = createAgyProvider(runtime);
+		const testEnv: Record<string, string> = { PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home, PI_AGY_RESUME: "0" };
+		const models = createModels({
+			authContext: { env: async (name) => testEnv[name], fileExists: async () => false },
+		});
+		models.setProvider(codex.provider);
+		models.setProvider(openCodeGo.provider);
+		models.setProvider(agy);
+		codex.setResponses([fauxAssistantMessage("codex reply before quota"), fauxAssistantMessage("codex reply after quota")]);
+		openCodeGo.setResponses([fauxAssistantMessage("opencode go reply")]);
+		const session = { sessionId: "sess-mixed-providers-1" };
+		const ask = async (provider: string, id: string, content = "hello"): Promise<AssistantMessage> => {
+			const model = models.getModel(provider, id);
+			assert.ok(model, `${provider}/${id} is registered`);
+			return models.completeSimple(model, ctx([{ role: "user", content, timestamp: Date.now() }]), session);
+		};
+
+		const codexBefore = await ask("codex", "gpt-6.2-sol");
+		assert.equal(visibleText(codexBefore), "codex reply before quota");
+		assert.equal(codexBefore.provider, "codex");
+		assert.equal(codexBefore.stopReason, "stop");
+
+		// Antigravity's own turn hits its exhausted quota.
+		const agyModel = models.getModel("agy", MODEL.id);
+		assert.ok(agyModel, "agy model is registered");
+		const agyEvents = await collectEvents(
+			models.streamSimple(agyModel, ctx([{ role: "user", content: "[SCENARIO:QUOTA] Antigravity quota", timestamp: Date.now() }]), session),
+		);
+		const agyError = agyEvents.find((event) => event.type === "error");
+		assert.ok(agyError && agyError.type === "error");
+		assert.match(agyError.error.errorMessage ?? "", /agy quota exhausted/i);
+
+		// The other providers answer with the same session options, before and after that quota failure.
+		const codexAfter = await ask("codex", "gpt-6.2-sol");
+		const goAfter = await ask("opencode-go", "go-coder");
+		assert.equal(visibleText(codexAfter), "codex reply after quota");
+		assert.equal(visibleText(goAfter), "opencode go reply");
+		for (const message of [codexAfter, goAfter]) {
+			assert.equal(message.stopReason, "stop");
+			assert.doesNotMatch(message.errorMessage ?? "", /agy|quota|exhausted/i);
+		}
+
+		// A host that hands the Codex model to the Antigravity handler gets the bridge's refusal, not agy's quota error,
+		// even though that request's prompt would trigger the exhausted backend.
+		const codexModel = models.getModel("codex", "gpt-6.2-sol");
+		assert.ok(codexModel, "codex model is registered");
+		const foreignEvents = await collectEvents(
+			agy.streamSimple(
+				codexModel,
+				ctx([{ role: "user", content: "[SCENARIO:QUOTA] must not reach agy", timestamp: Date.now() }]),
+				session,
+			),
+		);
+		assert.equal(foreignEvents.length, 1);
+		const foreignError = foreignEvents[0];
+		assert.ok(foreignError && foreignError.type === "error");
+		assert.equal(foreignError.error.provider, "codex");
+		assert.equal(foreignError.error.api, "openai-codex-responses");
+		assert.equal(foreignError.error.model, "gpt-6.2-sol");
+		assert.equal(foreignError.error.errorMessage, "Antigravity rejected this model route. Nothing was sent to agy.");
+	});
+});
+
+test("ACP adversarial: routing refusal covers a missing api and precedes an aborted signal", async () => {
+	await withRuntime(async (runtime) => {
+		const streamAgy = makeStreamAgy(runtime);
+		const refusal = "Antigravity rejected this model route. Nothing was sent to agy.";
+		const aborted = new AbortController();
+		aborted.abort();
+		let payloads = 0;
+		// A model without an api, and a caller that already aborted: the route check runs first, so the turn still ends
+		// as a routing refusal rather than as an abort that would hide the mis-dispatch.
+		for (const model of [modelFor({ api: undefined as unknown as string }), modelFor({ provider: "codex", api: "openai-codex-responses" })]) {
+			const events = await collectEvents(
+				streamAgy(model, unreadContext(), {
+					sessionId: "sess-neutral-refusal",
+					signal: aborted.signal,
+					onPayload: () => {
+						payloads += 1;
+						return undefined;
+					},
+				}),
+			);
+			assert.equal(events.length, 1);
+			const error = events[0];
+			assert.ok(error && error.type === "error");
+			assert.equal(error.reason, "error", "a routing refusal is not reported as an abort");
+			assert.equal(error.error.errorMessage, refusal);
+			assert.equal(error.error.provider, model.provider);
+			assert.equal(error.error.api, model.api);
+			assert.equal(error.error.model, model.id);
+		}
+		assert.equal(payloads, 0);
+		assert.equal(runtime.pool.status().pid, undefined);
 	});
 });
