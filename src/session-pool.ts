@@ -409,13 +409,18 @@ export class SessionPool {
 
 	#onProcessExit(proc: AcpProcess): void {
 		for (const entry of [...this.#entries]) if (entry.process === proc) this.#forget(entry);
-		if (this.#process === proc) this.#process = undefined;
+		if (this.#process === proc) {
+			this.#process = undefined;
+			this.#init = undefined;
+		}
 	}
 
 	async #stopProcess(reason: string): Promise<void> {
 		const proc = this.#process;
 		if (!proc) return;
 		this.#process = undefined;
+		// The handshake belongs to the process that answered it: a stopped process must not report one.
+		this.#init = undefined;
 		this.#options.log?.(`agy acp stopping (${reason})`);
 		for (const entry of [...this.#entries]) if (entry.process === proc) this.#forget(entry);
 		await proc.dispose();

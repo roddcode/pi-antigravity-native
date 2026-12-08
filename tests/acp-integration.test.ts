@@ -524,3 +524,17 @@ test("ACP regression: an API-key runtime never serves the previous Google mode's
 		{ defaultAuth: "api-key" },
 	);
 });
+
+test("ACP lifecycle: a stopped pool process reports no handshake", async () => {
+	await withRuntime(async (runtime) => {
+		await runtime.pool.discover();
+		const running = runtime.pool.status();
+		assert.equal(running.alive, true);
+		assert.equal(running.init?.agentInfo?.version, "1.5.25", "the running process reports its handshake");
+
+		await runtime.pool.reset();
+		const stopped = runtime.pool.status();
+		assert.equal(stopped.alive, false);
+		assert.equal(stopped.init, undefined, "a stopped process must not keep reporting a handshake");
+	});
+});

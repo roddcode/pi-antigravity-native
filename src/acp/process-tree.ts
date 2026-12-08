@@ -97,7 +97,8 @@ export interface TerminateProcessTreeOptions {
 	execIdentityQuery?: ProcessExec;
 	platform?: NodeJS.Platform;
 	killProcess?: (pid: number, signal: NodeJS.Signals) => void;
-	/** Stream driver uses a detached POSIX process group; one-shot helpers do not. */
+	/** Signal the whole POSIX process group instead of the root PID. Only valid when the child was spawned with
+	 *  `detached: true` (src/acp/connection.ts, src/accounts.ts): otherwise the numeric group id names no group. */
 	posixGroup?: boolean;
 	/** Initial POSIX signal (group escalation remains SIGKILL after 750ms). */
 	signal?: NodeJS.Signals;

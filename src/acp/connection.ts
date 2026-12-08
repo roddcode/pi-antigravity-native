@@ -7,6 +7,7 @@
 // Nothing here knows about pi; stream.ts and session-pool.ts build on it.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { JsonRpcSession } from "./jsonrpc.ts";
 import { terminateProcessTree, trackSpawnedIdentity } from "./process-tree.ts";
@@ -42,6 +43,14 @@ export interface ExitInfo {
 export const PERMISSION_DENIED_UPDATE = "pi_agy_permission_denied";
 
 const STDERR_TAIL_BYTES = 8 * 1024;
+
+/** This package's identity in the ACP handshake. The version is read from package.json (npm always publishes it next
+ *  to `src/`), so the handshake cannot advertise a version this package is not. */
+export const CLIENT_INFO = {
+	name: "pi-agy-bridge",
+	title: "pi-agy-bridge",
+	version: (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version,
+};
 
 // Safety net for an abrupt pi exit: children still alive when this process exits are killed synchronously (the
 // async tree kill cannot finish inside an `exit` handler). Normal shutdown goes through dispose().
@@ -98,6 +107,9 @@ export class AcpProcess {
 			cwd: options.cwd,
 			env: options.env ?? process.env,
 			stdio: ["pipe", "pipe", "pipe"],
+			// POSIX: its own process group, so teardown can reach agy's descendants (see terminateProcessTree). Windows
+			// tears down the tree with taskkill /T and `detached` there would only separate the console.
+			detached: process.platform !== "win32",
 			windowsHide: true,
 		});
 		trackSpawnedIdentity(this.child, options.command);
@@ -204,7 +216,7 @@ export class AcpProcess {
 		const result = await this.#rpc.request("initialize", {
 			protocolVersion: 1,
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-			clientInfo: { name: "pi-agy-bridge", title: "pi-agy-bridge", version: "0.5.3" },
+			clientInfo: CLIENT_INFO,
 		});
 		return (result ?? {}) as AcpInitializeResult;
 	}
@@ -273,7 +285,7 @@ export class AcpProcess {
 		this.#rpc.abortAll("pi-agy-bridge disposed the agy process");
 		this.#listeners.clear();
 		try {
-			if (this.alive) await terminateProcessTree(this.child);
+			if (this.alive) await terminateProcessTree(this.child, { posixGroup: true });
 		} finally {
 			this.child.stdin?.destroy();
 			this.child.stdout?.destroy();

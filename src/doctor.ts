@@ -20,7 +20,11 @@ export function sanitizePath(p: string, home: string = os.homedir()): string {
 	if (!home || !p) return p;
 	const norm = p.replace(/\\/g, "/");
 	const normHome = home.replace(/\\/g, "/").replace(/\/+$/, "");
-	if (norm.toLowerCase().startsWith(normHome.toLowerCase())) {
+	const lower = norm.toLowerCase();
+	const lowerHome = normHome.toLowerCase();
+	// A prefix match must end at a path boundary, or C:/Users/USER would also redact C:/Users/USERNAME.
+	if (lower === lowerHome) return "~";
+	if (lower.startsWith(lowerHome) && norm.charAt(normHome.length) === "/") {
 		return `~${norm.slice(normHome.length)}`;
 	}
 	return p;

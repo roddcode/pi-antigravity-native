@@ -134,19 +134,55 @@ export async function pruneGeminiDir(geminiDir: string, keepMs: number, now = Da
 /** How often one bridge home is pruned at most, across all pi processes (subagents start many). */
 export const PRUNE_EVERY_MS = 6 * 60 * 60_000;
 
-/** Prune `home` unless another pi process did so within PRUNE_EVERY_MS (`<home>/prune.stamp`). Never throws. */
-export async function pruneIfDue(home: string, keepMs: number, log: (message: string) => void = () => undefined, now = Date.now()): Promise<PruneResult | undefined> {
+/** Claim the shared prune throttle for `now`. `writeFile` with `wx` is the atomic test-and-set here: an existing stamp
+ *  younger than PRUNE_EVERY_MS means another pi process is pruning (or just did), so this one must not walk too. An
+ *  older stamp was left by a process that died mid-walk; it is dropped and claimed once more, so an abandoned stamp
+ *  cannot stop pruning forever. */
+async function claimStamp(stamp: string, now: number): Promise<boolean> {
+	const create = (): Promise<void> => writeFile(stamp, "", { flag: "wx" });
+	try {
+		await create();
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	const last = (await stat(stamp).catch(() => undefined))?.mtimeMs ?? 0;
+	if (now - last < PRUNE_EVERY_MS) return false;
+	await rm(stamp, { force: true }).catch(() => undefined);
+	try {
+		await create();
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; // another process won the race and is pruning
+		throw error;
+	}
+}
+
+/** Prune `home` unless another pi process holds the throttle (`<home>/prune.stamp`). The stamp is written after the
+ *  walk, so a walk that fails drops its claim and the next run retries instead of waiting PRUNE_EVERY_MS. Never throws. */
+export async function pruneIfDue(
+	home: string,
+	keepMs: number,
+	log: (message: string) => void = () => undefined,
+	now = Date.now(),
+	walk: (home: string, keepMs: number, now: number) => Promise<PruneResult> = pruneHome,
+): Promise<PruneResult | undefined> {
 	if (keepMs <= 0) return undefined;
 	const stamp = path.join(home, "prune.stamp");
 	try {
-		const last = (await stat(stamp).catch(() => undefined))?.mtimeMs ?? 0;
-		if (now - last < PRUNE_EVERY_MS) return undefined;
 		await mkdir(home, { recursive: true });
+		if (!(await claimStamp(stamp, now))) return undefined;
+	} catch (error) {
+		log(`prune: failed (${error instanceof Error ? error.message : String(error)})`);
+		return undefined;
+	}
+	try {
+		const result = await walk(home, keepMs, now);
 		await writeFile(stamp, new Date(now).toISOString());
-		const result = await pruneHome(home, keepMs, now);
 		if (result.files > 0) log(`prune: removed ${result.conversations} old agy conversations, ${result.files} files, ${Math.round(result.bytes / 1024 / 1024)} MB`);
 		return result;
 	} catch (error) {
+		await rm(stamp, { force: true }).catch(() => undefined);
 		log(`prune: failed (${error instanceof Error ? error.message : String(error)})`);
 		return undefined;
 	}

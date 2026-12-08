@@ -214,6 +214,9 @@ test("doctor helpers: detectHost, isGentleShellHost and sanitizePath redact home
 	assert.equal(isGentleShellHost({ GENTLE_SHELL: "1" }), true);
 	assert.equal(isGentleShellHost({}), false);
 	assert.equal(sanitizePath("C:\\Users\\Alice\\.pi\\agent\\state", "C:\\Users\\Alice"), "~/.pi/agent/state");
+	// The home prefix must end at a path boundary: a sibling account named after a prefix of the home is not the home.
+	assert.equal(sanitizePath("C:/Users/USERNAME/state", "C:/Users/USER"), "C:/Users/USERNAME/state");
+	assert.equal(sanitizePath("C:/Users/USER", "C:/Users/USER"), "~");
 });
 
 test("formatQuotaStatus: renders plain-text status chip per model bucket without ANSI", () => {

@@ -453,7 +453,7 @@ export function startLogin(options: {
 	let stopping: Promise<void> | undefined;
 	const stopChild = (target: ChildProcess | undefined): void => {
 		if (!target || stopping) return;
-		stopping = terminateProcessTree(target);
+		stopping = terminateProcessTree(target, { posixGroup: true });
 	};
 	const result = (async (): Promise<LoginResult> => {
 		await mkdir(paths.geminiDir, { recursive: true });
@@ -465,6 +465,8 @@ export function startLogin(options: {
 				cwd: paths.root,
 				env: { ...withoutApiKeys(options.env ?? process.env), ...FILE_STORAGE_ENV },
 				stdio: ["pipe", "pipe", "pipe"],
+				// POSIX: own process group, so cancelling the sign-in also reaches agy's helpers (see terminateProcessTree).
+				detached: process.platform !== "win32",
 				windowsHide: true,
 			}),
 			options.command,
