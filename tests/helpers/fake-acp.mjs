@@ -47,8 +47,14 @@ rl.on("line", (line) => {
 					promptCapabilities: { embeddedContext: true, image: true },
 					sessionCapabilities: { close: {}, resume: {} },
 				},
+				authMethods: [{ id: "gemini-api-key", name: "Gemini API key" }],
 			},
 		});
+		return;
+	}
+
+	if (method === "authenticate") {
+		send({ jsonrpc: "2.0", id, result: {} });
 		return;
 	}
 

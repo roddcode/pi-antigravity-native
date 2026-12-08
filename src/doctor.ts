@@ -91,6 +91,7 @@ export async function buildDoctor(
 	const cachedQuota = getCachedQuota({
 		command: runtime.config.command,
 		geminiDir: account ? runtime.stateDir : undefined,
+		authMode: runtime.authMode,
 	});
 	if (cachedQuota) {
 		const summary = cachedQuota.groups

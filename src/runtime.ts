@@ -345,12 +345,22 @@ export class AgyRuntime {
 		// "unusable" hint is recorded for an ordinary reset.
 		const resolved = identity.fileStorage || identity.email !== undefined || identity.signedOut;
 		if (sessionFailure !== undefined && !resolved) throw sessionFailure;
+		const login = `run /agy-bridge login ${account.id}`;
 		const fail = (kind: "auth" | "compat", message: string): never => {
 			this.#identity = { at: Date.now(), identity, ok: false, message };
 			this.trace(`identity: FAILED ${message}`);
 			throw new AgyError(kind, message);
 		};
-		const login = `run /agy-bridge login ${account.id}`;
+		// agy wrote no token-storage marker, no email and no signed-out notice: this guard observed nothing about which
+		// account the process would serve. That is an unknown, not the keyring fallback it cannot see, so say so and fail
+		// retryably; a compat verdict would hide the account for UNUSABLE_HINT_MS over a log this guard never read.
+		if (!resolved) {
+			this.trace(`identity: UNRESOLVED account ${account.id}: agy's log stated neither token storage, an email nor a signed-out result`);
+			throw new AgyError(
+				"spawn",
+				`agy spawn failed: could not confirm which account agy serves for account ${account.id}: its log reported neither per-account token storage, an authenticated email nor a signed-out result, so whether it would use the account's own login or the default keyring is unknown; retry, and ${login} if this repeats`,
+			);
+		}
 		if (!identity.fileStorage) {
 			fail("compat", `pi-agy-bridge is unavailable: agy did not switch to per-account token storage for account ${account.id}, so it would use the default login (see UPGRADING.md)`);
 		}

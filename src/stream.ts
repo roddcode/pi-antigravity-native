@@ -927,7 +927,7 @@ async function runTurn(
 			try {
 				if (!responseReported && onResponse) {
 					responseReported = true;
-					const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined });
+					const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
 					await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 				}
 				if (onProviderStreamEvent) {
@@ -1006,7 +1006,7 @@ async function runTurn(
 		}
 		if (!responseReported && onResponse) {
 			responseReported = true;
-			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined });
+			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
 			await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 		}
 		return { result: first.result, cancelReason, wedged: false, ...(backend ? { backend } : {}) };

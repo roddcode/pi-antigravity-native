@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,12 +13,13 @@ import {
 	type Model,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { AgyRuntime } from "../src/runtime.ts";
+import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
 import { createAgyProvider } from "../src/provider.ts";
 import { setCachedQuota, parseQuotaJson } from "../src/quota.ts";
 import { STATIC_MODELS } from "../src/model-catalog.ts";
 import type { AccountRecord } from "../src/accounts.ts";
+import { buildDoctor } from "../src/doctor.ts";
 
 const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
 const MODEL = STATIC_MODELS[0]!;
@@ -26,7 +27,7 @@ const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown
 
 async function withRuntime(
 	fn: (runtime: AgyRuntime, home: string) => Promise<void>,
-	runtimeOptions: { account?: AccountRecord } = {},
+	runtimeOptions: Partial<RuntimeOptions> = {},
 ): Promise<void> {
 	const home = await mkdtemp(path.join(os.tmpdir(), "agy-int-test-"));
 	const runtime = new AgyRuntime({
@@ -450,4 +451,76 @@ test("ACP adversarial: routing refusal covers a missing api and precedes an abor
 		assert.equal(payloads, 0);
 		assert.equal(runtime.pool.status().pid, undefined);
 	});
+});
+
+test("ACP adversarial: an unresolved account identity is not recorded as a compat isolation failure", async () => {
+	const account: AccountRecord = { id: "work", alias: "work", enabled: true, createdAt: 0 };
+	await withRuntime(
+		async (runtime, home) => {
+			// The fake agy writes no sign-in line and the wait is zero: the guard ends with nothing observed about the
+			// account, which is an unknown, not evidence of a keyring fallback.
+			const events = await collectEvents(
+				makeStreamAgy(runtime)(
+					modelFor({ provider: "agy-work", api: "agy-acp-work" }),
+					ctx([{ role: "user", content: "hello", timestamp: Date.now() }]),
+					{ sessionId: "sess-unresolved-identity" },
+				),
+			);
+			const error = events.find((event) => event.type === "error");
+			assert.ok(error && error.type === "error");
+			const message = error.error.errorMessage ?? "";
+			// Nothing was observed about token storage, so the guard must not assert the keyring fallback it never saw.
+			assert.doesNotMatch(message, /did not switch to per-account token storage/);
+			assert.match(message, /could not confirm/i);
+			// An unknown identity is not a compat isolation verdict: the account stays offered, not hidden for 5 minutes.
+			const state = await readFile(path.join(home, "accounts", "work", "state.json"), "utf8").catch(() => "");
+			assert.doesNotMatch(state, /unusable/);
+			assert.equal((await runtime.availability()).available, true);
+		},
+		{ account, identityTimeoutMs: 0 },
+	);
+});
+
+test("ACP regression: an API-key runtime never serves the previous Google mode's cached quota", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			// A stored key is what puts the default account in api-key mode (agy's own gemini-api-key auth method).
+			await writeFile(path.join(home, "api-key"), "test-key-0123456789abcdef");
+			// The account was in Google mode moments ago and its report is still inside the 120 s TTL.
+			setCachedQuota(
+				parseQuotaJson(
+					JSON.stringify({
+						status: "SUCCESS",
+						command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ name: "5h", window: "5h", remaining_fraction: 0.88 }] }] } },
+					}),
+				),
+				{ command: runtime.config.command, authMode: "google" },
+			);
+
+			let seenHeaders: Record<string, string> | undefined;
+			const events = await collectEvents(
+				makeStreamAgy(runtime)(MODEL, ctx([{ role: "user", content: "hello", timestamp: Date.now() }]), {
+					sessionId: "sess-api-key-scope",
+					onResponse: (res) => {
+						seenHeaders = res.headers;
+					},
+				}),
+			);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done", "the API-key turn itself succeeds");
+			assert.equal(seenHeaders?.["x-provider"], "antigravity-native");
+			assert.equal(
+				seenHeaders?.["x-antigravity-quota-5h"],
+				undefined,
+				"the Google report must not answer for the API-key account",
+			);
+
+			const doctor = await buildDoctor(runtime);
+			assert.equal(doctor.lines.some((line) => line.startsWith("quota (cached)")), false);
+			assert.ok(doctor.lines.includes("quota: not queried yet (run /agy-native quota)"));
+
+			setCachedQuota(undefined, { command: runtime.config.command, authMode: "google" });
+		},
+		{ defaultAuth: "api-key" },
+	);
 });
