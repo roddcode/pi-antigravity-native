@@ -25,7 +25,7 @@ pi install /absolute/path/to/pi-antigravity-native
 gentle-shell install /absolute/path/to/pi-antigravity-native
 ```
 
-Requires Node.js `>= 22.19.0`, a signed-in Google Antigravity CLI (`agy >= 1.5.1`, tested on `1.5.25`), and Pi Coding Agent `>= 1.7.0` or Gentle Shell.
+Requires Node.js `>= 22.19.0`, a signed-in Google Antigravity CLI (`agy >= 1.5.1`; see the compatibility matrix for tested versions), and Pi Coding Agent `>= 1.7.0` or Gentle Shell.
 
 > Do not load another Antigravity bridge at the same time; provider IDs (`agy/*`) will collide.
 
@@ -81,7 +81,7 @@ Full empirical matrix: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 - **`agy` not found or not signed in:** Confirm `agy --version` works in your shell, sign in with `agy`, and rerun `/agy-native doctor`.
 - **Duplicate or conflicting `agy/*` models:** Uninstall any other Antigravity bridge extension before loading `@roddcode/pi-antigravity-native`.
 - **HTTP 429 / quota exhausted:** Run `/agy-native quota` (0 tokens) to check 5-hour and weekly buckets for Gemini vs Claude/GPT on the default account, or add a second account via `/agy-native add`.
-- **`Antigravity rejected this model route. Nothing was sent to agy.`:** a model whose provider or API does not belong to the Antigravity account was handed to the bridge and refused before anything ran. Re-select an `agy/*` model; the message keeps the attempted `provider`, `api` and `model` for diagnosis.
+- **`Antigravity rejected this model route. Nothing was sent to agy.`:** a model whose provider or API does not belong to the Antigravity account was handed to the bridge and refused before anything ran. Use `/model` to reselect a model from the current provider for that account (`agy` or `agy-<alias>`).
 - **Stuck session after an interrupted turn:** Run `/agy-native reset` (or `/agy-native reset all`) to terminate background `agy` processes and clear pooled sessions.
 
 ## Documentation
