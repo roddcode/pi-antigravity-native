@@ -41,7 +41,13 @@ export interface SessionRequest {
 }
 
 export type LeaseOutcome =
-	| { reusable: false }
+	| {
+			reusable: false;
+			/** The turn sent agy content that differs from this request's transcript (a caller's `onPayload` hook rewrote
+			 *  the prompt). The conversation no longer represents pi's history, so its resume record must not reattach it
+			 *  later; other pooled sessions of that pi session are untouched. */
+			dropRecord?: boolean;
+	  }
 	/** `awaitingTool`: the turn ended at a tool call, so pi is about to run a tool and come back with its result. */
 	| { reusable: true; chain: readonly string[]; awaitingTool?: boolean };
 
@@ -813,6 +819,17 @@ export class SessionPool {
 		await Promise.allSettled([...this.#recording]);
 	}
 
+	/** Forget a pi session's resume record because its agy conversation received content that differs from the transcript
+	 *  it is reused under (see LeaseOutcome.dropRecord). Called while the lease still owns the conversation, and after the
+	 *  record writes already in flight, so a write started before the divergence can neither land afterwards nor point a
+	 *  later `session/resume` at that conversation. */
+	async #dropRecord(piSessionId: string): Promise<void> {
+		const store = this.#resumeEnabled() ? this.#store() : undefined;
+		if (!store) return;
+		await this.flushRecords();
+		await store.delete(piSessionId);
+	}
+
 	/** Was this pi session (or everything) invalidated after `seq`? */
 	#invalidatedSince(piSessionId: string | undefined, seq: number): boolean {
 		if (this.#invalidatedAll > seq) return true;
@@ -893,6 +910,15 @@ export class SessionPool {
 			finish: async (outcome) => {
 				if (finished) return;
 				finished = true;
+				// Drop the record while this pool still owns the conversation (the entry keeps its lock until #finish runs), so
+				// no other pi process can reattach it in between.
+				if (!outcome.reusable && outcome.dropRecord && entry.piSessionId) {
+					try {
+						await this.#dropRecord(entry.piSessionId);
+					} catch (error) {
+						this.#options.log?.(`resume record drop failed: ${describeError(error)}`);
+					}
+				}
 				try {
 					this.#finish(entry, outcome);
 				} catch (error) {

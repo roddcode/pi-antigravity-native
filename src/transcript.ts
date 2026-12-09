@@ -17,6 +17,7 @@ import {
 	type ToolResultMessage,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
+import type { AcpContentBlock } from "./acp/types.ts";
 import { jsonSafe, safeJson, TOOL_TAG, type ToolDef } from "./tool-protocol.ts";
 
 export interface SplitContext {
@@ -279,6 +280,13 @@ export function hashChain(parts: HashParts, messages: readonly Message[]): strin
 		chain.push(sha256(`${previous}\n${canonicalMessage(message)}`));
 	}
 	return chain;
+}
+
+/** Digest of the ACP prompt this module's caller built out of pi's transcript. The prompt is what agy adds to its
+ *  conversation, so a caller hook that changes it makes that conversation hold something other than the hash chain it is
+ *  reused under (see stream.ts). Array identity is irrelevant: equal content gives the same digest. */
+export function hashPrompt(prompt: readonly AcpContentBlock[]): string {
+	return sha256(stableJson(prompt));
 }
 
 /** True when `next` extends `prev` without rewriting any earlier link. */

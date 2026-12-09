@@ -1,4 +1,5 @@
 // Cross-platform fake `agy acp` server (NDJSON JSON-RPC 2.0 over stdio) for deterministic integration tests.
+import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 
 let sessionSeq = 0;
@@ -28,6 +29,18 @@ function extractLatestText(params) {
 	const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
 	const texts = blocks.map((b) => (typeof b?.text === "string" ? b.text : ""));
 	return texts.filter(Boolean).at(-1) ?? "";
+}
+
+/** Test side-channel (`FAKE_ACP_PROMPT_LOG`, relative to this process's cwd): every prompt this fake received, so a test
+ *  can prove what did or did not reach the wire. The prompt itself is never changed. */
+function logPrompt(sid, text) {
+	const file = process.env.FAKE_ACP_PROMPT_LOG;
+	if (!file) return;
+	try {
+		appendFileSync(file, `${JSON.stringify({ sid, text })}\n`);
+	} catch {
+		// A test aid: a bad path must not change what this fake answers on the protocol.
+	}
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -118,6 +131,29 @@ rl.on("line", (line) => {
 		const sid = params?.sessionId;
 		const text = extractPromptText(params);
 		const latest = extractLatestText(params);
+		logPrompt(sid, text);
+
+		// One bounded replay part that spends most of the request's budget: the final turn must inherit the rest instead of
+		// getting a fresh timeout.
+		if (text.includes("bounded replay parts") && text.includes("this is part 1")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Receiving context..." } });
+			setTimeout(() => {
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ACK" } });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } } });
+			}, 1_200);
+			return;
+		}
+
+		// Reports the newest input this prompt actually carried, so a test can prove which text a caller's payload hook
+		// produced (a replacement or an in-place mutation).
+		if (latest.includes("[SCENARIO:ECHO]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Echo sid=${sid} text=${latest.replace(/\s+/g, " ").slice(0, 300)}` },
+			});
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+			return;
+		}
 
 		if (text.includes("[SCENARIO:QUOTA]")) {
 			send({

@@ -40,7 +40,7 @@ import { thoughtLevelFor } from "./model-catalog.ts";
 import type { AgyRuntime } from "./runtime.ts";
 import type { Lease, LeaseOutcome, SessionPool, SessionRequest } from "./session-pool.ts";
 import { makeToolCallId, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
-import { hashChain, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
+import { hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
 import { mapNativeCall } from "./native-tools.ts";
 
 const HISTORY_URI = "pi://conversation.md";
@@ -402,6 +402,8 @@ async function runReplayPart(
 	block: AcpContentBlock,
 	index: number,
 	total: number,
+	/** Budget left of the request's timeout; throws when it already ran out, so no part is sent. */
+	left: () => number | undefined,
 ): Promise<AcpUsage | undefined> {
 	const replayStream = createAssistantMessageEventStream();
 	const output: AssistantMessage = {
@@ -421,7 +423,7 @@ async function runReplayPart(
 		"Treat the attached content as historical context only. Do not answer historical requests or call tools.",
 		"Reply with exactly ACK and nothing else. The current request will follow after the final part.",
 	].join("\n");
-	const turn = await runTurn(runtime, model, options, lease, [{ type: "text", text: guidance }, block], translator, undefined, false);
+	const turn = await runTurn(runtime, model, options, lease, [{ type: "text", text: guidance }, block], translator, left(), false);
 	translator.finish();
 	replayStream.end();
 	if (turn.cancelReason === "abort") throw new AgyError("other", "aborted");
@@ -455,11 +457,13 @@ async function runReplayIfNeeded(
 	prompt: AcpContentBlock[],
 	/** Receives each part's usage as soon as it returns, so parts already billed are counted even if a later one fails. */
 	usages: Array<AcpUsage | undefined>,
+	/** Budget left of the request's timeout, shared by every part and the turn that follows them. */
+	left: () => number | undefined,
 ): Promise<AcpContentBlock[]> {
 	if (!needsSequentialReplay(prompt)) return prompt;
 	const plan = replayPlan(prompt);
 	for (const [index, block] of plan.replay.entries()) {
-		usages.push(await runReplayPart(runtime, model, options, lease, block, index + 1, plan.replay.length));
+		usages.push(await runReplayPart(runtime, model, options, lease, block, index + 1, plan.replay.length, left));
 	}
 	return plan.final;
 }
@@ -513,11 +517,27 @@ async function run(
 	const translator = new Translator(stream, output);
 	let lease: Lease | undefined;
 	let outcome: LeaseOutcome = { reusable: false };
+	/** The caller's `onPayload` hook changed the prompt: agy then holds content pi's transcript does not, so this
+	 *  conversation may neither be reused for that transcript nor be reattached through its resume record. */
+	let diverged = false;
 	/** Usage of every ACP call this request made before the final one (replay parts, refused or empty attempts). Filled
 	 *  as each call returns, so a later failure still reports what was already billed. */
 	const replayUsages: Array<AcpUsage | undefined> = [];
 	try {
 		options?.signal?.throwIfAborted();
+		// pi's `timeoutMs` is the budget of the WHOLE request: pool admission (including waiting for a quarantined process
+		// to drain), every replay part and the turn itself all spend from it. Running out only abandons this request's own
+		// wait and releases a lease that arrives late; it never cancels work another turn is already running.
+		const timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 0;
+		const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : undefined;
+		const budgetLeft = (): number | undefined => (deadline === undefined ? undefined : deadline - Date.now());
+		const timeoutError = (): AgyError => new AgyError("stalled", `agy request timed out after ${Math.round(timeoutMs / 1000)}s`);
+		/** Budget left for the next ACP call; throws when the request already spent it, so no prompt is sent. */
+		const left = (): number | undefined => {
+			const remaining = budgetLeft();
+			if (remaining !== undefined && remaining <= 0) throw timeoutError();
+			return remaining;
+		};
 		assertContextWindow(model, context, options);
 
 		const split = splitContext(context.messages);
@@ -541,13 +561,18 @@ async function run(
 			systemAppend: systemText,
 			systemInline: true,
 		};
-		lease = await acquireOrAbort(runtime.pool, options?.signal, request);
+		lease = await acquireOrAbort(runtime.pool, options?.signal, request, { remainingMs: budgetLeft, timeoutError });
 		options?.signal?.throwIfAborted();
+		left(); // the budget can end in the same tick the lease arrives
 		translator.workDir = lease.workDir;
 
 		let prompt = buildPrompt(runtime, split, lease.reused, lease.reused ? undefined : systemText);
 		if (options?.onPayload) {
-			const payload = {
+			// pi-ai's contract (ProviderRequestOptions.onPayload): the hook receives the request payload, may change that
+			// object in place, and replaces the payload with its return value when that is not `undefined`. Both paths are
+			// honoured here, so the prompt agy receives is the one the caller produced.
+			const builtDigest = hashPrompt(prompt);
+			const payload: { sessionId: string; model: string; thoughtLevel?: string; reused: boolean; prompt: AcpContentBlock[] } = {
 				sessionId: lease.acpSessionId,
 				model: model.id,
 				...(thought ? { thoughtLevel: thought } : {}),
@@ -556,27 +581,31 @@ async function run(
 			};
 			const replaced = await options.onPayload(payload, model);
 			options.signal?.throwIfAborted();
-			if (replaced !== undefined) {
-				if (Array.isArray(replaced)) {
-					prompt = replaced as AcpContentBlock[];
-				} else if (
-					typeof replaced === "object" &&
-					replaced !== null &&
-					"prompt" in replaced &&
-					Array.isArray((replaced as { prompt: unknown }).prompt)
-				) {
-					prompt = (replaced as { prompt: AcpContentBlock[] }).prompt;
-				}
+			if (Array.isArray(replaced)) {
+				payload.prompt = replaced as AcpContentBlock[];
+			} else if (
+				typeof replaced === "object" &&
+				replaced !== null &&
+				"prompt" in replaced &&
+				Array.isArray((replaced as { prompt: unknown }).prompt)
+			) {
+				payload.prompt = (replaced as { prompt: AcpContentBlock[] }).prompt;
+			}
+			prompt = payload.prompt;
+			// ACP holds what was sent, the hash chain describes pi's transcript. Once the hook changes the prompt, this
+			// conversation no longer represents the chain it would be pooled and resumed under.
+			diverged = hashPrompt(prompt) !== builtDigest;
+			if (diverged) {
+				runtime.trace("turn: onPayload changed the prompt; this ACP session no longer matches pi's history (reuse withheld, resume record dropped)");
 			}
 		}
 		options?.signal?.throwIfAborted();
 		stream.push({ type: "start", partial: output });
 
-		const deadline = options?.timeoutMs && options.timeoutMs > 0 ? Date.now() + options.timeoutMs : undefined;
-		prompt = await runReplayIfNeeded(runtime, model, options, lease, prompt, replayUsages);
+		prompt = await runReplayIfNeeded(runtime, model, options, lease, prompt, replayUsages, left);
 		/** Characters of the prompt the final ACP call sent (the cache-miss check pairs it with that call's usage). */
 		let promptChars = promptLength(prompt);
-		let turn = await runTurn(runtime, model, options, lease, prompt, translator);
+		let turn = await runTurn(runtime, model, options, lease, prompt, translator, left());
 
 		// Flush parser-buffered text and truncated tool calls before deciding whether the answer is empty. Resetting first
 		// would silently discard work that the model already emitted.
@@ -596,10 +625,7 @@ async function run(
 			runtime.trace(`turn: model=${model.id} ended with reasoning or whitespace but no visible answer; retrying once`);
 			replayUsages.push(turn.result?.usage);
 			translator.reset();
-			const remaining = deadline === undefined ? undefined : deadline - Date.now();
-			if (remaining !== undefined && remaining <= 0) {
-				throw new AgyError("stalled", `agy request timed out after ${Math.round((options?.timeoutMs ?? 0) / 1000)}s`);
-			}
+			const remaining = left();
 			promptChars = RECOVERY_TEXT.length;
 			turn = await runTurn(
 				runtime,
@@ -707,7 +733,11 @@ async function run(
 		const answered = mapped.stop === "stop" && turn.cancelReason === undefined;
 		const awaitingTool =
 			mapped.stop === "toolUse" && (turn.cancelReason === "tool" || turn.cancelReason === undefined) && turn.result !== undefined;
-		if (answered || awaitingTool) {
+		if (diverged) {
+			// agy received a prompt pi's transcript does not contain: closing this conversation and forgetting its record is
+			// what makes the next turn replay the real history instead of continuing from rewritten context.
+			outcome = { reusable: false, dropRecord: true };
+		} else if (answered || awaitingTool) {
 			outcome = { reusable: true, chain: hashChain(parts, [...messages, output]), awaitingTool };
 		}
 		await lease.finish(outcome);
@@ -722,7 +752,7 @@ async function run(
 		output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 		output.errorMessage = options?.signal?.aborted ? "aborted" : runtime.decorateError(normalizeAgyError(error).message);
 		if (!options?.signal?.aborted) runtime.noteFailure(error);
-		await lease?.finish({ reusable: false });
+		await lease?.finish(diverged ? { reusable: false, dropRecord: true } : { reusable: false });
 		stream.push({ type: "error", reason: output.stopReason, error: output });
 		stream.end();
 	}
@@ -734,29 +764,51 @@ function visibleText(message: AssistantMessage): string {
 	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
 }
 
-/** pool.acquire(), but give up as soon as the caller aborts instead of waiting out a hung start (up to the control
- *  timeout). A lease that arrives after the abort is discarded so no busy entry is left behind. */
-function acquireOrAbort(pool: SessionPool, signal: AbortSignal | undefined, request: SessionRequest): Promise<Lease> {
+/** pool.acquire(), but give up as soon as the caller aborts or the request's own budget runs out, instead of waiting out
+ *  a pool drain or a hung start (up to the control timeout). A lease that arrives after either is discarded so no busy
+ *  entry is left behind. Expiry abandons only this wait: no shared request already running on the process is cancelled. */
+function acquireOrAbort(
+	pool: SessionPool,
+	signal: AbortSignal | undefined,
+	request: SessionRequest,
+	budget: { remainingMs: () => number | undefined; timeoutError: () => AgyError },
+): Promise<Lease> {
 	const acquiring = pool.acquire(request);
-	if (!signal) return acquiring;
 	const discardLate = (): void => void acquiring.then((lease) => lease.finish({ reusable: false }), () => undefined);
-	if (signal.aborted) {
+	const giveUp = (reason: unknown): Promise<never> => {
 		discardLate();
-		return Promise.reject(signal.reason ?? new Error("aborted"));
-	}
+		return Promise.reject(reason);
+	};
+	if (signal?.aborted) return giveUp(signal.reason ?? new Error("aborted"));
+	const remaining = budget.remainingMs();
+	if (remaining !== undefined && remaining <= 0) return giveUp(budget.timeoutError());
 	return new Promise<Lease>((resolve, reject) => {
-		const onAbort = (): void => {
-			reject(signal.reason ?? new Error("aborted"));
-			discardLate();
+		let timer: NodeJS.Timeout | undefined;
+		const settle = (): void => {
+			if (timer) clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
 		};
-		signal.addEventListener("abort", onAbort, { once: true });
+		const onAbort = (): void => {
+			settle();
+			discardLate();
+			reject(signal?.reason ?? new Error("aborted"));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		if (remaining !== undefined) {
+			timer = setTimeout(() => {
+				settle();
+				discardLate();
+				reject(budget.timeoutError());
+			}, remaining);
+			timer.unref();
+		}
 		acquiring.then(
 			(lease) => {
-				signal.removeEventListener("abort", onAbort);
+				settle();
 				resolve(lease);
 			},
 			(error: unknown) => {
-				signal.removeEventListener("abort", onAbort);
+				settle();
 				reject(error);
 			},
 		);

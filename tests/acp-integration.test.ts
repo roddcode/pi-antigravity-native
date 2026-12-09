@@ -198,8 +198,14 @@ test("ACP adversarial: user abort mid-reasoning cancels cleanly without poisonin
 			ctx([{ role: "user", content: "[SCENARIO:SLOW_ABORT]", timestamp: Date.now() }]),
 			{ sessionId: "sess-abort-1", signal: ac.signal },
 		);
-		setTimeout(() => ac.abort(), 80);
-		const events = await collectEvents(stream);
+		// Abort once agy has actually started reasoning. A fixed timer raced admission on a cold pool: when it fired
+		// during spawn/handshake the process did not exist yet, so the pid comparison below proved nothing.
+		const events: Awaited<ReturnType<typeof collectEvents>> = [];
+		for await (const event of stream) {
+			events.push(event);
+			if (event.type === "thinking_start") ac.abort();
+		}
+		assert.ok(runtime.pool.status().pid !== undefined, "the process existed before the abort");
 		const err = events.find((e) => e.type === "error");
 		assert.ok(err && err.type === "error");
 		assert.equal(err.reason, "aborted");
@@ -665,6 +671,334 @@ test("ACP lifecycle: shutdown during a quarantine stays bounded", async () => {
 			assert.equal(runtime.pool.status().alive, false);
 			const peerEvents = await withDeadline(peer, 10_000, "the shutdown peer turn");
 			assert.ok(peerEvents.length > 0, "a turn cut off by shutdown ends instead of hanging");
+		},
+		{},
+		{ PI_AGY_CANCEL_GRACE_MS: "50" },
+	);
+});
+/** Wait until the fake ACP log shows a prompt containing `marker`: pool admission is asynchronous, so a peer must be
+ *  provably running before a test starts a turn that depends on it. */
+async function waitForPromptLog(file: string, marker: string, ms = 5_000): Promise<void> {
+	const deadline = Date.now() + ms;
+	for (;;) {
+		const log = await readFile(file, "utf8").catch(() => "");
+		if (log.includes(marker)) return;
+		if (Date.now() > deadline) throw new Error(`the fake ACP never received a prompt containing ${marker}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
+
+/** The ACP session id a fake reply names ("Session <sid> ok."). */
+function sessionOf(text: string): string | undefined {
+	return /Session (\S+) ok\./.exec(text)?.[1];
+}
+
+test("ACP history: an onPayload replacement reaches agy and that session is never reused for pi's transcript", async () => {
+	await withRuntime(async (runtime) => {
+		const streamAgy = makeStreamAgy(runtime);
+		const firstMsg = { role: "user" as const, content: "original request", timestamp: Date.now() };
+		const events1 = await collectEvents(
+			streamAgy(MODEL, ctx([firstMsg]), {
+				sessionId: "sess-payload-replace",
+				onPayload: () => ({ prompt: [{ type: "text", text: "[SCENARIO:ECHO] replaced by the caller" }] }),
+			}),
+		);
+		const done1 = events1.find((event) => event.type === "done");
+		assert.ok(done1 && done1.type === "done");
+		assert.equal(done1.reason, "stop");
+		const echoed = visibleText(done1.message);
+		assert.match(echoed, /replaced by the caller/, "the callback's replacement is what agy receives");
+		assert.doesNotMatch(echoed, /original request/);
+		const replacedSession = /Echo sid=(\S+)/.exec(echoed)?.[1];
+		assert.ok(replacedSession, "the fake named the ACP session that received the replacement");
+
+		// The next turn carries pi's own transcript again: agy's conversation holds the caller's text, not that transcript.
+		const secondMsg = { role: "user" as const, content: "second question", timestamp: Date.now() };
+		const events2 = await collectEvents(
+			streamAgy(MODEL, ctx([firstMsg, done1.message, secondMsg]), { sessionId: "sess-payload-replace" }),
+		);
+		const done2 = events2.find((event) => event.type === "done");
+		assert.ok(done2 && done2.type === "done");
+		assert.equal(done2.reason, "stop");
+		const replayedSession = sessionOf(visibleText(done2.message));
+		assert.ok(replayedSession, "the original transcript is served by a fresh ACP session");
+		assert.notEqual(replayedSession, replacedSession, "a conversation holding a rewritten prompt is not reused");
+
+		// Reuse of healthy sessions is untouched: the fresh conversation is reused by its own continuation.
+		const thirdMsg = { role: "user" as const, content: "third question", timestamp: Date.now() };
+		const events3 = await collectEvents(
+			streamAgy(MODEL, ctx([firstMsg, done1.message, secondMsg, done2.message, thirdMsg]), { sessionId: "sess-payload-replace" }),
+		);
+		const done3 = events3.find((event) => event.type === "done");
+		assert.ok(done3 && done3.type === "done");
+		assert.equal(sessionOf(visibleText(done3.message)), replayedSession, "a healthy continuation still reuses its session");
+	});
+});
+
+test("ACP history: an in-place prompt change is honoured and withholds reuse, a no-op callback keeps it", async () => {
+	await withRuntime(async (runtime) => {
+		const streamAgy = makeStreamAgy(runtime);
+		const followUp = async (sessionId: string, firstMsg: Message, firstDone: AssistantMessage): Promise<string | undefined> => {
+			const events = await collectEvents(
+				streamAgy(MODEL, ctx([firstMsg, firstDone, { role: "user", content: "next", timestamp: Date.now() }]), { sessionId }),
+			);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			return sessionOf(visibleText(done.message));
+		};
+
+		// (a) The hook edits the prompt block it was handed and returns undefined: pi-ai's contract is that the payload
+		// object it passes is the request, so the edit is what agy must receive.
+		const firstMsg = { role: "user" as const, content: "[SCENARIO:ECHO] before mutation", timestamp: Date.now() };
+		const mutated = await collectEvents(
+			streamAgy(MODEL, ctx([firstMsg]), {
+				sessionId: "sess-payload-block",
+				onPayload: (payload) => {
+					const blocks = (payload as { prompt: Array<{ type: string; text?: string }> }).prompt;
+					const last = blocks.at(-1);
+					if (!last || last.type !== "text") throw new Error("expected a trailing text prompt block");
+					last.text = "[SCENARIO:ECHO] mutated in place";
+					return undefined;
+				},
+			}),
+		);
+		const mutatedDone = mutated.find((event) => event.type === "done");
+		assert.ok(mutatedDone && mutatedDone.type === "done");
+		const mutatedText = visibleText(mutatedDone.message);
+		assert.match(mutatedText, /mutated in place/, "an in-place block edit is what agy receives");
+		assert.doesNotMatch(mutatedText, /before mutation/);
+		const mutatedSession = /Echo sid=(\S+)/.exec(mutatedText)?.[1];
+		assert.ok(mutatedSession);
+		assert.notEqual(
+			await followUp("sess-payload-block", firstMsg, mutatedDone.message),
+			mutatedSession,
+			"an edited block diverges the conversation from pi's transcript",
+		);
+
+		// (b) The hook reassigns payload.prompt and returns undefined: the payload object is the request.
+		const reassignMsg = { role: "user" as const, content: "[SCENARIO:ECHO] before reassignment", timestamp: Date.now() };
+		const reassigned = await collectEvents(
+			streamAgy(MODEL, ctx([reassignMsg]), {
+				sessionId: "sess-payload-assign",
+				onPayload: (payload) => {
+					(payload as { prompt: unknown }).prompt = [{ type: "text", text: "[SCENARIO:ECHO] reassigned in place" }];
+					return undefined;
+				},
+			}),
+		);
+		const reassignedDone = reassigned.find((event) => event.type === "done");
+		assert.ok(reassignedDone && reassignedDone.type === "done");
+		const reassignedText = visibleText(reassignedDone.message);
+		assert.match(reassignedText, /reassigned in place/);
+		const reassignedSession = /Echo sid=(\S+)/.exec(reassignedText)?.[1];
+		assert.ok(reassignedSession);
+		assert.notEqual(
+			await followUp("sess-payload-assign", reassignMsg, reassignedDone.message),
+			reassignedSession,
+			"a reassigned prompt diverges the conversation from pi's transcript",
+		);
+
+		// (c) A callback that inspects the payload, or returns an equal copy, changes nothing about agy's context.
+		const untouchedMsg = { role: "user" as const, content: "[SCENARIO:ECHO] untouched", timestamp: Date.now() };
+		let sawPrompt = false;
+		const untouched = await collectEvents(
+			streamAgy(MODEL, ctx([untouchedMsg]), {
+				sessionId: "sess-payload-noop",
+				onPayload: (payload) => {
+					sawPrompt = Array.isArray((payload as { prompt?: unknown }).prompt);
+					return undefined;
+				},
+			}),
+		);
+		const untouchedDone = untouched.find((event) => event.type === "done");
+		assert.ok(untouchedDone && untouchedDone.type === "done");
+		assert.equal(sawPrompt, true, "the callback still receives the prompt");
+		const untouchedSession = /Echo sid=(\S+)/.exec(visibleText(untouchedDone.message))?.[1];
+		assert.ok(untouchedSession);
+		const again = await collectEvents(
+			streamAgy(
+				MODEL,
+				ctx([untouchedMsg, untouchedDone.message, { role: "user", content: "next", timestamp: Date.now() }]),
+				{
+					sessionId: "sess-payload-noop",
+					onPayload: (payload) => {
+						const blocks = (payload as { prompt: Array<Record<string, unknown>> }).prompt;
+						return { prompt: blocks.map((block) => ({ ...block })) };
+					},
+				},
+			),
+		);
+		const againDone = again.find((event) => event.type === "done");
+		assert.ok(againDone && againDone.type === "done");
+		assert.equal(
+			sessionOf(visibleText(againDone.message)),
+			untouchedSession,
+			"an equal prompt keeps the healthy session reusable",
+		);
+	});
+});
+
+test("ACP history: a rewritten prompt drops the pi session's resume record and leaves other records alone", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const resumeFile = path.join(home, "gemini.resume.json");
+			const record = (acpSessionId: string) => ({ acpSessionId, chainLength: 1, chainLast: "seed", steps: 0, savedAt: 0, mode: "default-agent" });
+			// Prepared records that do not match these requests' chains: the pool skips them without deleting them, so what
+			// this test observes is the turn's own handling of the record.
+			await writeFile(
+				resumeFile,
+				JSON.stringify({
+					version: 1,
+					sessions: {
+						"sess-record-diverged": record("10000000-0000-4000-8000-00000000dead"),
+						"sess-record-failed": record("10000000-0000-4000-8000-00000000f00d"),
+						"sess-record-kept": record("10000000-0000-4000-8000-00000000beef"),
+					},
+				}),
+			);
+			const readRecords = async (): Promise<Record<string, unknown>> =>
+				(JSON.parse(await readFile(resumeFile, "utf8")) as { sessions?: Record<string, unknown> }).sessions ?? {};
+
+			const events = await collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "original request", timestamp: Date.now() }]), {
+					sessionId: "sess-record-diverged",
+					onPayload: () => ({ prompt: [{ type: "text", text: "rewritten by the caller" }] }),
+				}),
+			);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			const afterDivergence = await readRecords();
+			assert.equal(
+				afterDivergence["sess-record-diverged"],
+				undefined,
+				"a conversation that took a rewritten prompt must not be reattached later",
+			);
+			assert.ok(afterDivergence["sess-record-kept"], "another pi session's record is untouched");
+			assert.ok(afterDivergence["sess-record-failed"], "no record is dropped for a pi session this turn did not touch");
+
+			// A divergent turn that fails must not leave a record pointing at its rewritten conversation either.
+			const failed = await collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "doomed request", timestamp: Date.now() }]), {
+					sessionId: "sess-record-failed",
+					onPayload: () => ({ prompt: [{ type: "text", text: "[SCENARIO:QUOTA] rewritten by the caller" }] }),
+				}),
+			);
+			assert.ok(failed.find((event) => event.type === "error"), "the rewritten turn fails as the backend said");
+			assert.equal(
+				(await readRecords())["sess-record-failed"],
+				undefined,
+				"a failed turn that already sent a rewritten prompt drops its record too",
+			);
+
+			// An ordinary turn leaves its own record in place.
+			const healthy = await collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "plain request", timestamp: Date.now() }]), { sessionId: "sess-record-kept" }),
+			);
+			assert.equal(healthy.find((event) => event.type === "done")?.type, "done");
+			assert.ok((await readRecords())["sess-record-kept"], "a healthy turn keeps the resume record");
+		},
+		{},
+		{ PI_AGY_RESUME: "1" },
+	);
+});
+
+test("ACP deadline: an expired request leaves the pool drain and the healthy peer untouched", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const promptLog = path.join(home, "work", "prompts.log");
+			const streamAgy = makeStreamAgy(runtime);
+			const peer = collectEvents(
+				streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:SLOW_OK] peer", timestamp: Date.now() }]), {
+					sessionId: "sess-peer-budget",
+				}),
+			);
+			// The peer must already be running on the shared process when the quarantine starts the drain.
+			await waitForPromptLog(promptLog, "SLOW_OK");
+			const wedged = await withDeadline(
+				collectEvents(
+					streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:WEDGED_TOOL]", timestamp: Date.now() }]), {
+						sessionId: "sess-wedged-budget",
+					}),
+				),
+				10_000,
+				"the wedged turn",
+			);
+			const wedgedDone = wedged.find((event) => event.type === "done");
+			assert.ok(wedgedDone && wedgedDone.type === "done");
+			assert.equal(wedgedDone.reason, "toolUse");
+			assert.ok(runtime.pool.status().busy >= 1, "the healthy peer still holds the quarantined process");
+
+			const startedAt = Date.now();
+			const expired = await withDeadline(
+				collectEvents(
+					streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:PID_REPORT] expired-admission", timestamp: Date.now() }]), {
+						sessionId: "sess-expired-budget",
+						timeoutMs: 400,
+					}),
+				),
+				10_000,
+				"the expired request",
+			);
+			const elapsed = Date.now() - startedAt;
+			const error = expired.find((event) => event.type === "error");
+			assert.ok(error && error.type === "error", "a request whose budget ends while it waits for the drain fails");
+			assert.match(error.error.errorMessage ?? "", /agy request timed out/);
+			assert.equal(expired.some((event) => event.type === "done"), false);
+			assert.ok(elapsed < 1_300, `the request ended on its own deadline (${elapsed}ms), not after the drain`);
+
+			// The peer's already-admitted turn finishes untouched.
+			const peerEvents = await withDeadline(peer, 10_000, "the healthy peer");
+			const peerDone = peerEvents.find((event) => event.type === "done");
+			assert.ok(peerDone && peerDone.type === "done", "the expired request did not cancel the healthy peer");
+			assert.equal(peerDone.reason, "stop");
+			assert.match(visibleText(peerDone.message), /SLOW_OK/);
+
+			// The pool still serves: the replacement process takes new work.
+			const after = await withDeadline(
+				collectEvents(
+					streamAgy(MODEL, ctx([{ role: "user", content: "[SCENARIO:PID_REPORT] after the drain", timestamp: Date.now() }]), {
+						sessionId: "sess-after-drain",
+					}),
+				),
+				10_000,
+				"the turn after the drain",
+			);
+			const afterDone = after.find((event) => event.type === "done");
+			assert.ok(afterDone && afterDone.type === "done");
+			assert.match(visibleText(afterDone.message), /PidReport pid=\d+/);
+
+			const log = await readFile(promptLog, "utf8");
+			assert.doesNotMatch(log, /expired-admission/, "a request that never got its lease sends no prompt");
+			assert.match(log, /after the drain/);
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+		{ PI_AGY_CANCEL_GRACE_MS: "500" },
+	);
+});
+
+test("ACP deadline: the remaining budget is carried through replay parts into the final turn", async () => {
+	await withRuntime(
+		async (runtime) => {
+			const streamAgy = makeStreamAgy(runtime);
+			// Over agy's per-prompt limit, so the history is delivered as bounded replay parts before the actual question.
+			const filler = "context line\n".repeat(12_000);
+			const messages: Message[] = [
+				{ role: "user", content: filler, timestamp: Date.now() },
+				fauxAssistantMessage("noted"),
+				{ role: "user", content: "[SCENARIO:SLOW_OK] final question", timestamp: Date.now() },
+			];
+			// 2 s for the request: the replay part spends 1.2 s of it, leaving too little for a final turn that takes 1.5 s.
+			// A turn that got a fresh timeout instead would finish, which is what this test rules out.
+			const events = await withDeadline(
+				collectEvents(streamAgy(MODEL, ctx(messages), { sessionId: "sess-budget-replay", timeoutMs: 2_000 })),
+				20_000,
+				"the bounded replay request",
+			);
+			const error = events.find((event) => event.type === "error");
+			assert.ok(error && error.type === "error", "the final turn inherits what the replay parts did not spend");
+			assert.match(error.error.errorMessage ?? "", /agy request timed out/);
+			assert.equal(events.some((event) => event.type === "done"), false);
 		},
 		{},
 		{ PI_AGY_CANCEL_GRACE_MS: "50" },
