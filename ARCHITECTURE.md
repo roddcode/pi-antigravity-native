@@ -8,13 +8,13 @@
 |---|---|
 | `src/index.ts` | Extension entry, `/agy-native` command surface, session lifecycle hooks (`session_start`, `session_shutdown`) |
 | `src/provider.ts` | Pi `createProvider` wiring, cheap startup `check`, `fetchModels`, `refreshModels` |
-| `src/stream.ts` | Per-turn ACP prompt execution, provider/account route guard that refuses a foreign model before the transcript is read, `agent_thought_chunk` → `thinking_*` mapping, tool-call cancellation, `onResponse` telemetry headers |
+| `src/stream.ts` | Per-turn ACP prompt execution, provider/account route guard that refuses a foreign model before the transcript is read, one request-wide budget covering admission, drain and replay, effective-prompt digest that withholds reuse when a `onPayload` hook rewrote the history, `agent_thought_chunk` → `thinking_*` mapping, tool-call cancellation, `onResponse` telemetry headers |
 | `src/tool-protocol.ts` | Chunk-invariant `<pi_tool_call>` streaming parser, untrusted tool-output backtick fencing, cycle/BigInt-safe JSON |
 | `src/native-tools.ts` | Translates `agy` default-agent tool calls (`read_file`, `write_file`, `edit_file`, `run_command`, etc.) into native Pi tool calls |
 | `src/session-pool.ts` | Shared `agy acp` process lifecycle, warm session reuse (LRU pool up to 8 sessions), SQLite `session/resume`, idle reaper |
 | `src/conversation-lock.ts` | Cross-process exclusive lock files (`<id>.lock`) with stale-PID takeover guard |
 | `src/conversation-store.ts` | Read-only `node:sqlite` inspection of `agy` step counts and silent backend retry detection |
-| `src/quota.ts` | Subscription quota from the free `agy usage --json` (default Google account only; an extra account or an API-key account reports unavailable), exact-fraction decisions with display-only rounding, TTL cache, in-flight deduplication, `onResponse` headers |
+| `src/quota.ts` | Subscription quota from the free `agy usage --json` (default Google account only; an extra account or an API-key account reports unavailable), contract-domain fraction validation without clamping, newest-initiation cache ordering, in-flight deduplication, `onResponse` headers |
 | `src/doctor.ts` | Sanitized diagnostics with host detection (`Pi`, `Gentle Shell`, `Gentle Shell Desktop RPC`) |
 | `src/acp/*` | NDJSON JSON-RPC transport, frame size guard, Windows `taskkill /T` and POSIX process-group teardown, isolated staging dir (`toolPermission: "strict"`) |
 | `src/account-manager.ts`, `src/accounts.ts` | Multi-account isolation (`agy-<alias>`), identity verification, optional Gemini API-key mode |
@@ -25,7 +25,7 @@
 
 1. Pi calls `streamAgy(model, context, options)`.
 2. `src/transcript.ts` splits `[system, tools] | history | latest` and computes a SHA-256 hash chain.
-3. `src/session-pool.ts` reuses a warm ACP session **only** when the hash chain extends the session's exact prefix and the previous turn ended cleanly (`end_turn` or our own tool-call cancel). Otherwise it creates a fresh session (`session/new` without `--agent` or `systemPrompt.append`).
+3. `src/session-pool.ts` reuses a warm ACP session **only** when the hash chain extends the session's exact prefix, the previous turn ended cleanly (`end_turn` or our own tool-call cancel), and the prompt actually sent to ACP still digests to the transcript it claims to represent. A `onPayload` hook that changes the prompt withholds reuse and drops that Pi session's resume record. Otherwise it creates a fresh session (`session/new` without `--agent` or `systemPrompt.append`).
 4. `agy acp` streams `agent_thought_chunk` (→ Pi `thinking_start`/`thinking_delta`/`thinking_end`) and `agent_message_chunk` (→ `ToolCallStreamParser` → Pi `text_*` or `toolCall`).
 5. On the first complete `<pi_tool_call>` block (or a mapped native `agy` tool call), the bridge sends `session/cancel`, finishes the Pi stream with `stopReason: "toolUse"`, and returns the session to the pool (`idle`).
 6. Pi executes the tool with its own permissions and calls `streamAgy` again with the `toolResult`; the pooled session continues with only the new suffix.
@@ -42,16 +42,20 @@
 | ACP process death mid-turn surfaces an explicit error and recovers on the next turn | Adversarial integration test (`process.exit(42)`) | `tests/acp-integration.test.ts` |
 | Concurrent tabs/sessions stay isolated in distinct ACP sessions | Concurrent dual-session integration test | `tests/acp-integration.test.ts` |
 | Stale-PID lock takeover yields strictly one winner; atomic writes never corrupt JSON | Concurrency & atomic-write unit tests | `tests/conversation-lock.test.ts` |
-| Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract | `tests/quota.test.ts`, `src/quota.ts` |
+| Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract; fractions outside `[0, 1]` are rejected, never clamped | `tests/quota.test.ts`, `src/quota.ts` |
+| A quota source answers only for the sign-in mode it was emitted for, and an obsolete one stops answering | Extension tests across Google → API key → Google with an in-flight query | `tests/quota-source.test.ts`, `src/index.ts` |
+| A slower older query never overwrites a newer quota snapshot | Unit tests on cache write ordering | `tests/quota.test.ts`, `src/quota.ts` |
+| The effective ACP history matches Pi's transcript before a session is reused | Integration test with a mutating `onPayload` hook | `tests/acp-integration.test.ts`, `src/stream.ts` |
+| A request's budget covers pool admission, drain wait and replay parts | Deterministic deadline tests with a wedged peer still running | `tests/acp-integration.test.ts`, `src/session-pool.ts` |
 | Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
 | Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.26.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
 
 ## Known gaps
 
-- **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period, Pi still receives `toolUse`, and the bridge discards the affected session. The shared process stops accepting work and retires after already-running turns finish. New requests can wait for as long as those turns keep running; the drain adds no deadline. This behavior is verified with fake ACP, not a live `agy` cancel.
+- **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period, Pi still receives `toolUse`, and the bridge discards the affected session. The shared process stops accepting work and retires after already-running turns finish. A new request spends its own `timeoutMs` budget on that wait and, when the budget expires, sends nothing and cancels nobody. This behavior is verified with fake ACP, not a live `agy` cancel.
 - **Conversation-store step check:** `checkConversation` compares a `COUNT(*)` against `WHERE idx >= ?`, which is only correct for a dense, zero-based `idx`. No `<sessionId>.db` fixture proves it (GAP).
 - **API-key post-start proof:** API-key mode checks that `gemini-api-key` is advertised and accepted, not that the key, rather than the keyring login, served the process.
-- **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0`. It does not exercise persisted resume, conversation recording, the idle reaper, TTL trimming or startup pruning. The prune throttle and failed-walk cleanup do have focused tests (`tests/prune.test.ts`).
+- **Resume and maintenance coverage:** the integration suite runs with `PI_AGY_RESUME=0` except for the record-drop regression. It does not exercise cross-process `session/resume`, conversation recording, the idle reaper, TTL trimming or startup pruning. The prune throttle and failed-walk cleanup do have focused tests (`tests/prune.test.ts`).
 - **POSIX teardown:** process-group teardown is wired and unit-tested on Windows; the real descendant kill is not executed here and depends on CI.
 - **Post-mutation disconnect:** `streamAgy` never replays a prompt after `toolUse` or partial execution, and there is no dedicated automated test for a disconnect immediately after a mutating tool call.
 - **Standalone Pi live run:** live verification has been run on Gentle Shell (CLI/Desktop); standalone Pi (`1.7.x` / `1.8.x`) live verification is still pending (see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)).

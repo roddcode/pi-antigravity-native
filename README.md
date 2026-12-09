@@ -45,7 +45,7 @@ Reasoning frames (`agent_thought_chunk`) stream directly into Pi's native `think
 
 **Multiple accounts for inference.** Extra Antigravity accounts register their own model providers (`agy-<alias>`). You can select models from those accounts independently of the default account.
 
-**Quota display.** Only the default account in Google sign-in mode can report subscription quota. `agy usage --json` cannot query a secondary account, and API-key mode does not report subscription quota. Neither shows quota from a different account. For the default Google account, Gentle Shell displays the active model family's quota through `gentle-pi:usage-source/v1`; standalone Pi uses a status-bar chip and warns at 20% and 0%.
+**Quota display.** Only the default account in Google sign-in mode can report subscription quota. `agy usage --json` cannot query a secondary account, and API-key mode does not report subscription quota. Neither shows quota from a different account. For the default Google account, Gentle Shell displays the active model family's quota through `gentle-pi:usage-source/v1`; standalone Pi uses a status-bar chip and warns at 20% and 0%. The source is registered only after the stored sign-in mode is read, it stops answering when that mode changes, and a fraction outside the source's `[0, 1]` domain is rejected rather than shown.
 
 Sessions run with `agy`'s default agent (`agentScript=false`) to avoid the 4x custom-agent quota multiplier introduced in `agy 1.5.17+`. The package has zero runtime npm dependencies (Node 22+ built-ins only) and handles Windows process cleanup (`taskkill.exe`), atomic writes, and PID-checked conversation locks natively.
 
