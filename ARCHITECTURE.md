@@ -48,7 +48,7 @@
 | The effective ACP history matches Pi's transcript before a session is reused | Integration test with a mutating `onPayload` hook | `tests/acp-integration.test.ts`, `src/stream.ts` |
 | A request's budget covers pool admission, drain wait and replay parts | Deterministic deadline tests with a wedged peer still running | `tests/acp-integration.test.ts`, `src/session-pool.ts` |
 | Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
-| Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.26.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
+| Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.27.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
 
 ## Known gaps
 

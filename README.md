@@ -69,7 +69,7 @@ This package is only a model provider bridge. Pi and Gentle Shell continue to ow
 
 | Environment | Status |
 |---|---|
-| Antigravity CLI (`agy acp`) | Contract probe on `1.5.26`; separate authenticated check of `agy usage --json` |
+| Antigravity CLI (`agy acp`) | Contract probe on `1.5.27`; separate authenticated check of `agy usage --json` |
 | Gentle Shell (CLI & GPUI Desktop) | Verified live on Windows 11 (RPC, native tools, thinking, Engram) |
 | Pi Coding Agent (`>= 1.7.0`) | Verified live on Windows 11 (`1.7.0`, thinking streaming, native tools) |
 | OS & Node | Windows 11, Linux, and macOS verified in CI on Node 22 and 24 |
