@@ -14,6 +14,7 @@ import {
 	getCachedQuota,
 	QuotaAlertTracker,
 	quotaUnavailableReason,
+	sameQuotaIdentity,
 	toGentleUsage,
 	type FetchQuotaOptions,
 	type QuotaReport,
@@ -102,20 +103,54 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	let activeUi: ExtensionContext["ui"] | undefined;
 	let activeModel: ModelRef;
 
+	/** The descriptor this extension instance last emitted for each provider. Gentle Shell keeps a source it received and
+	 *  the host contract has no withdrawal, so every descriptor re-checks at fetch time that it is still current. */
+	const activeSources = new Map<string, number>();
+	let sourceToken = 0;
+	/** Set once the persisted sign-in mode has been read. Nothing is emitted before that: a descriptor built from the
+	 *  default Google mode would advertise quota for an API-key account. */
+	let hydrated = false;
+
+	const usageSourceFor = (provider: string, targetRuntime: AgyRuntime) => {
+		const opts = quotaOptionsFor(targetRuntime);
+		if (quotaUnavailableReason(opts)) return undefined;
+		const token = ++sourceToken;
+		activeSources.set(provider, token);
+		return createGentleUsageSource({
+			provider,
+			// Identity is re-derived at fetch time from live state, never from the snapshot taken here: the sign-in mode
+			// can change after this descriptor was emitted, and a query can still be running when it does.
+			loadReport: async () => {
+				if (activeSources.get(provider) !== token) throw new Error(`the quota source for ${provider} was superseded`);
+				const live = quotaOptionsFor(targetRuntime);
+				if (!sameQuotaIdentity(opts, live)) throw new Error(`the quota identity of ${provider} changed`);
+				const report = await fetchQuota(live);
+				if (activeSources.get(provider) !== token || !sameQuotaIdentity(opts, quotaOptionsFor(targetRuntime))) {
+					throw new Error(`the quota identity of ${provider} changed while the query ran`);
+				}
+				return report;
+			},
+			getActiveModelId: () => (activeModel?.provider === provider ? activeModel.id : undefined),
+		});
+	};
+
+	/** Emit the quota source of every account `agy usage --json` can describe, and retire the rest. Callers run it from
+	 *  hydrated state (after `manager.load()`): a descriptor built before the persisted sign-in mode is read would
+	 *  advertise quota for an identity that does not hold it. */
 	const registerGentleUsageSources = (onlyProvider?: string): void => {
-		if (typeof pi.events?.emit !== "function") return;
+		if (!hydrated || typeof pi.events?.emit !== "function") return;
+		const scoped = onlyProvider !== undefined;
+		const seen = new Set<string>();
 		const emitFor = (provider: string, targetRuntime: AgyRuntime): void => {
-			if (onlyProvider && provider !== onlyProvider) return;
-			const quotaOpts = quotaOptionsFor(targetRuntime);
-			if (quotaUnavailableReason(quotaOpts)) return;
-			pi.events.emit(
-				GENTLE_USAGE_SOURCE_EVENT,
-				createGentleUsageSource({
-					provider,
-					loadReport: () => fetchQuota(quotaOpts),
-					getActiveModelId: () => (activeModel?.provider === provider ? activeModel.id : undefined),
-				}),
-			);
+			if (scoped && provider !== onlyProvider) return;
+			seen.add(provider);
+			const source = usageSourceFor(provider, targetRuntime);
+			if (!source) {
+				// Unaddressable now (API key, disabled, removed): the descriptor this provider had must stop answering.
+				activeSources.delete(provider);
+				return;
+			}
+			pi.events.emit(GENTLE_USAGE_SOURCE_EVENT, source);
 		};
 		emitFor("agy", runtime);
 		for (const account of manager.accounts) {
@@ -123,8 +158,9 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 			const accRuntime = manager.runtimeFor(account.id);
 			if (accRuntime) emitFor(providerIdFor(account), accRuntime);
 		}
+		// A full pass retires providers this extension no longer serves; a scoped one leaves the others alone.
+		if (!scoped) for (const provider of [...activeSources.keys()]) if (!seen.has(provider)) activeSources.delete(provider);
 	};
-	registerGentleUsageSources();
 
 	const refreshQuotaStatus = (
 		ctx: Pick<ExtensionContext, "ui">,
@@ -146,6 +182,8 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		const quotaOpts = quotaOptionsFor(target.runtime);
 		const apply = (report: QuotaReport): void => {
 			if (seq !== statusSeq) return;
+			// The identity can change while the query runs: a Google answer must not paint an API-key account.
+			if (!sameQuotaIdentity(quotaOpts, quotaOptionsFor(target.runtime))) return;
 			const snapshot = formatQuotaStatus(report, model?.id, target.prefix);
 			if (!snapshot) return;
 			if (!isGentle) {
@@ -177,6 +215,22 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 			});
 	};
 
+	/** Re-derive the chip after a sign-in change: the previous identity's chip is cleared at once and a refresh still in
+	 *  flight is dropped instead of painted onto the new identity. Without a live UI nothing may apply at all. */
+	const refreshActiveQuotaStatus = (): void => {
+		if (!activeUi) {
+			statusSeq++;
+			return;
+		}
+		refreshQuotaStatus({ ui: activeUi }, activeModel);
+	};
+
+	// The menu and the commands share these mutations, so one hook keeps the sources current for either path.
+	manager.onAccountsChanged = () => {
+		registerGentleUsageSources();
+		refreshActiveQuotaStatus();
+	};
+
 	pi.registerCommand("agy-native", {
 		description: "pi-antigravity-native: accounts & settings menu, status, quota, doctor (Antigravity via agy acp)",
 		getArgumentCompletions: (prefix) => completions(manager, prefix),
@@ -186,7 +240,6 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 				await handle(manager, (args ?? "").trim(), ctx, say, {
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
-					onAccountsChanged: () => registerGentleUsageSources(),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -237,6 +290,9 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	// not hit a terminal shutdown latch. Hooks stay detached; a late process is bounded by the normal idle reaper.
 	pi.on("session_shutdown", async () => {
 		statusSeq++;
+		// This extension instance is being replaced: its descriptors must not spawn a query afterwards. The next
+		// instance emits its own from hydrated state.
+		activeSources.clear();
 		try {
 			activeUi?.setStatus?.(QUOTA_STATUS_KEY, undefined);
 		} catch {
@@ -256,6 +312,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	});
 
 	await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
+	hydrated = true;
 	registerGentleUsageSources();
 }
 
@@ -285,7 +342,6 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 export interface HandleCallbacks {
 	onQuotaFetched?: () => void;
 	onReset?: (accountId?: string) => void;
-	onAccountsChanged?: () => void;
 }
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -342,7 +398,6 @@ export async function handle(
 				return;
 			}
 			const account = await manager.add(first, rest[0]?.toLowerCase());
-			callbacks?.onAccountsChanged?.();
 			say(`pi-antigravity-native: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
 			if (ctx.hasUI && (await ctx.ui.confirm("Sign in now?", `Open the Google sign-in for "${account.id}" in your browser now?`))) {
 				await runLogin(manager, account.id, ctx, say);
@@ -354,7 +409,6 @@ export async function handle(
 			return;
 		case "use-agy-login":
 			await runAccountAction(manager, need(), "googlelogin", ctx, say);
-			callbacks?.onAccountsChanged?.();
 			return;
 		case "apikey": {
 			const id = need();
@@ -365,7 +419,6 @@ export async function handle(
 		case "alias": {
 			const id = extra();
 			const next = await manager.setAlias(id, rest[0]);
-			callbacks?.onAccountsChanged?.();
 			say(`pi-antigravity-native: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
 			return;
 		}
@@ -379,7 +432,6 @@ export async function handle(
 		case "disable": {
 			const id = extra();
 			await manager.setEnabled(id, action.toLowerCase() === "enable");
-			callbacks?.onAccountsChanged?.();
 			say(`pi-antigravity-native: ${id} ${action.toLowerCase()}d`, "info");
 			return;
 		}

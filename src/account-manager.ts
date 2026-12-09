@@ -103,6 +103,10 @@ export class AccountManager {
 	#reloadAgain = false;
 	#logins = new Map<string, LoginHandle>();
 	onNotice: ((message: string, level: "info" | "warning" | "error") => void) | undefined;
+	/** Called after a mutation that changes which providers exist or how an account signs in. The menu and the commands
+	 *  call the same functions below, so this one hook keeps the extension's quota sources and status chip in step with
+	 *  the account, whichever path made the change. */
+	onAccountsChanged: (() => void) | undefined;
 
 	constructor(options: ManagerOptions) {
 		this.#options = options;
@@ -253,6 +257,7 @@ export class AccountManager {
 	async #save(next: AccountRecord[]): Promise<void> {
 		await writeRegistry(this.home, next);
 		await this.load();
+		this.onAccountsChanged?.();
 	}
 
 	#find(id: string): AccountRecord {
@@ -328,6 +333,7 @@ export class AccountManager {
 		if (after && before !== after.authMode) await after.settleRetired();
 		await after?.clearUnusable();
 		if (after && before === after.authMode) await after.apiKeyChanged(); // same method, new key: restart its process
+		this.onAccountsChanged?.();
 	}
 
 	/** Set the expected email by hand (normally recorded by sign-in). Empty clears it. */

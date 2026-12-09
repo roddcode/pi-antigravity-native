@@ -576,6 +576,120 @@ test("fetchQuota: a timeout tears down the whole child tree and leaves no listen
 	});
 });
 
+test("parseQuotaJson: a fraction outside 0..1 is rejected, never clamped into a quota", () => {
+	// -0.2 used to clamp to 0, which reported an exhausted quota that agy never stated.
+	const negative = parseQuotaJson(usagePayload([{ window: "5h", fraction: -0.2 }, { window: "weekly", fraction: 0.5 }]));
+	assert.deepEqual(negative.groups[0]!.buckets.map((bucket) => bucket.window), ["weekly"]);
+	const negativeStatus = formatQuotaStatus(negative, "gemini-4-neon");
+	assert.ok(negativeStatus);
+	assert.equal(negativeStatus.fiveHourPct, undefined);
+	assert.equal(negativeStatus.severity, "ok");
+	assert.equal(negativeStatus.text, "agy · gemini 50% week");
+	assert.equal(toGentleUsage(negative, "agy").limits[0]!.limitReached, false);
+
+	// 2.5 used to clamp to 1, which reported quota the source never promised.
+	const high = parseQuotaJson(usagePayload([{ window: "5h", fraction: 2.5 }, { window: "weekly", fraction: 0.5 }]));
+	assert.deepEqual(high.groups[0]!.buckets.map((bucket) => bucket.window), ["weekly"]);
+	assert.equal(formatQuotaStatus(high, "gemini-4-neon")!.fiveHourPct, undefined);
+	assert.equal(buildQuotaHeaders(high, "gemini-4-neon")["x-antigravity-quota-5h"], undefined);
+	assert.equal(toGentleUsage(high, "agy").limits[0]!.limitReached, false);
+
+	// The contract boundaries themselves stay exact: 0 is exhausted, 1 is untouched.
+	const bounds = parseQuotaJson(usagePayload([{ window: "5h", fraction: 0 }, { window: "weekly", fraction: 1 }]));
+	assert.equal(formatQuotaStatus(bounds, "gemini-4-neon")!.severity, "exhausted");
+	assert.equal(toGentleUsage(bounds, "agy").limits[0]!.limitReached, true);
+});
+
+test("fetchQuota: an invalid-only payload is a failed query, not a cached snapshot", async () => {
+	await withFakeAgy(async (fake) => {
+		const valid = await fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.42 }]) },
+			spawn: fake.spawn,
+		});
+		const invalid = usagePayload([{ window: "5h", fraction: -1 }, { window: "weekly", fraction: 2.5 }]);
+		await assert.rejects(
+			fetchQuota({ command: fake.command, env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: invalid }, spawn: fake.spawn }),
+			/no valid quota window/,
+		);
+		// The last valid snapshot is untouched: an invalid answer is a failed query, not an empty or exhausted one.
+		const cached = getCachedQuota({ command: fake.command });
+		assert.equal(cached?.fetchedAt, valid.fetchedAt);
+		assert.equal(cached?.groups[0]!.buckets[0]!.remainingFraction, 0.42);
+	});
+});
+
+test("fetchQuota: the query that started later owns the cache even when it finishes first", async () => {
+	await withFakeAgy(async (fake) => {
+		// Baseline race, reproduced: the earlier query answers 80% after the newer one answered 20%.
+		const stale = fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.8 }]) },
+			spawn: fake.spawn,
+		});
+		const fresh = fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.2 }]) },
+			spawn: fake.spawn,
+		});
+		assert.equal((await fresh).groups[0]!.buckets[0]!.remainingFraction, 0.2);
+		// Its own caller still gets its own answer...
+		assert.equal((await stale).groups[0]!.buckets[0]!.remainingFraction, 0.8);
+		// ...but the cache keeps the snapshot of the query that started later.
+		assert.equal(getCachedQuota({ command: fake.command })?.groups[0]!.buckets[0]!.remainingFraction, 0.2);
+	});
+});
+
+test("fetchQuota: a later query that finishes last still replaces the snapshot (order is initiation, not timing)", async () => {
+	await withFakeAgy(async (fake) => {
+		await fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.8 }]) },
+			spawn: fake.spawn,
+		});
+		const newer = await fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.2 }]) },
+			spawn: fake.spawn,
+		});
+		assert.equal(newer.groups[0]!.buckets[0]!.remainingFraction, 0.2);
+		assert.equal(getCachedQuota({ command: fake.command })?.groups[0]!.buckets[0]!.remainingFraction, 0.2);
+	});
+});
+
+test("fetchQuota: a newer failed query reports to its own caller and leaves the last valid snapshot (failed-newer)", async () => {
+	await withFakeAgy(async (fake) => {
+		const older = fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.8 }]) },
+			spawn: fake.spawn,
+		});
+		const newer = fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "exit7", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.2 }]) },
+			spawn: fake.spawn,
+		});
+		await assert.rejects(newer, /agy usage exited with code 7/);
+		assert.equal((await older).groups[0]!.buckets[0]!.remainingFraction, 0.8);
+		// Only a newer successful write supersedes a snapshot: the failure is not cached and does not erase it.
+		assert.equal(getCachedQuota({ command: fake.command })?.groups[0]!.buckets[0]!.remainingFraction, 0.8);
+	});
+});
+
+test("fetchQuota: a snapshot deleted while its query runs is not resurrected by that query", async () => {
+	await withFakeAgy(async (fake) => {
+		const pending = fetchQuota({
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.8 }]) },
+			spawn: fake.spawn,
+		});
+		// The delete is newer than the query that is already running.
+		setCachedQuota(undefined, { command: fake.command });
+		assert.equal((await pending).groups[0]!.buckets[0]!.remainingFraction, 0.8);
+		assert.equal(getCachedQuota({ command: fake.command }), undefined);
+	});
+});
+
 test("QuotaAlertTracker: warns once per downward threshold transition and resets on recovery or explicit reset", () => {
 	const tracker = new QuotaAlertTracker();
 	const okSnap = { text: "AGY 80% (wk 60%)", severity: "ok" as const, groupName: "Gemini Models", fiveHourPct: 80, weeklyPct: 60 };

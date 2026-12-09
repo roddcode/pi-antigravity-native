@@ -47,6 +47,14 @@ const asStr = (v: unknown): string | undefined => (typeof v === "string" ? v : u
 const asNum = (v: unknown): number | undefined =>
 	typeof v === "number" && Number.isFinite(v) ? v : undefined;
 
+/** A remaining fraction as the source contract defines it: a finite number in [0, 1]. A value outside that domain is
+ *  not a quota, so it is rejected instead of clamped: clamping turned a negative into a false "exhausted" (0) and 2.5
+ *  into a false "untouched" (1). A window that carries no valid fraction is not published at all. */
+function quotient(v: unknown): number | undefined {
+	const n = asNum(v);
+	return n !== undefined && n >= 0 && n <= 1 ? n : undefined;
+}
+
 function firstStr(o: JsonObj, keys: readonly string[]): string | undefined {
 	for (const k of keys) {
 		const v = asStr(o[k]);
@@ -58,7 +66,7 @@ function firstStr(o: JsonObj, keys: readonly string[]): string | undefined {
 function parseBucket(v: unknown): QuotaBucket | undefined {
 	const o = asObj(v);
 	if (!o) return undefined;
-	const remaining = asNum(o.remaining_fraction) ?? asNum(o.remainingFraction) ?? asNum(o.remaining);
+	const remaining = quotient(o.remaining_fraction) ?? quotient(o.remainingFraction) ?? quotient(o.remaining);
 	const name = firstStr(o, ["name", "id"]);
 	if (remaining === undefined || name === undefined) return undefined;
 	const resetRaw = firstStr(o, ["reset_time", "resetTime"]);
@@ -70,7 +78,7 @@ function parseBucket(v: unknown): QuotaBucket | undefined {
 		description: asStr(o.description),
 		disabled: o.disabled === true,
 		window: firstStr(o, ["window"]) ?? "unknown",
-		remainingFraction: Math.max(0, Math.min(1, remaining)),
+		remainingFraction: remaining,
 		resetTime,
 	};
 }
@@ -122,6 +130,10 @@ export function parseQuotaJson(text: string, now = Date.now()): QuotaReport {
 	if (!rawGroups) throw new Error("no quota groups in agy usage --json payload");
 	const groups = rawGroups.map(parseGroup).filter((g): g is QuotaGroup => g !== undefined);
 	if (groups.length === 0) throw new Error("no quota groups returned");
+	// A report must carry at least one window from the valid domain. An invalid-only payload is a failed query, not a
+	// snapshot: caching it would publish an empty answer, and a window that only exists because a bad value was clamped
+	// would misreport the account as exhausted or untouched.
+	if (!groups.some((group) => group.buckets.length > 0)) throw new Error("agy usage --json returned no valid quota window");
 	return { source: "reported", fetchedAt: now, groups };
 }
 
@@ -179,11 +191,33 @@ export function quotaUnavailableReason(opts: FetchQuotaOptions = {}): string | u
 
 const cacheByKey = new Map<string, QuotaReport>();
 const inflightByKey = new Map<string, Promise<QuotaReport>>();
+/** Initiation order of quota queries and of deliberate cache writes. The cache key ignores the extra env and the budget
+ *  (the query key does not), so two queries for one account can be in flight together and finish in either order. */
+let querySeq = 0;
+const lastWriteSeqByKey = new Map<string, number>();
 
 /** Everything that decides which account a report belongs to (command, account, sign-in mode). One account's report
  *  can never answer another account's request, including the other sign-in mode of the same account. */
 function cacheKey(opts: FetchQuotaOptions): string {
 	return `${opts.command ?? "agy"}::${opts.geminiDir ?? "default"}::${opts.authMode ?? "google"}`;
+}
+
+/** Do two requests describe the same account and sign-in mode? A report fetched for one identity must never be
+ *  published for another: the default account can change mode while a query is in flight. */
+export function sameQuotaIdentity(a: FetchQuotaOptions, b: FetchQuotaOptions): boolean {
+	return cacheKey(a) === cacheKey(b);
+}
+
+/** Write a query's report only when no newer write happened for the same identity. The order that counts is when the
+ *  query started, not when it finished: a slow older query must not overwrite a snapshot a newer query already wrote.
+ *
+ *  A newer query that fails writes nothing and does not invalidate the last valid snapshot either (a failed newer
+ *  attempt leaves the previous answer standing, subject to the normal TTL). That failure is reported to the caller that
+ *  started it; the cache keeps the newest successful write. */
+function writeReportIfNewest(key: string, report: QuotaReport, startedAt: number): void {
+	if (startedAt < (lastWriteSeqByKey.get(key) ?? 0)) return;
+	lastWriteSeqByKey.set(key, startedAt);
+	cacheByKey.set(key, report);
 }
 
 export function getCachedQuota(opts: FetchQuotaOptions = {}, maxAgeMs = QUOTA_CACHE_TTL_MS): QuotaReport | undefined {
@@ -198,6 +232,8 @@ export function setCachedQuota(report: QuotaReport | undefined, opts: FetchQuota
 	// An unaddressable account has no report to store; a stale one must never be resurrected for it either.
 	if (report && quotaUnavailableReason(opts)) return;
 	const key = cacheKey(opts);
+	// A deliberate write or delete is newer than every query already running, so none of them may undo it.
+	lastWriteSeqByKey.set(key, ++querySeq);
 	if (report) cacheByKey.set(key, report);
 	else cacheByKey.delete(key);
 }
@@ -318,9 +354,11 @@ export async function fetchQuota(opts: FetchQuotaOptions = {}): Promise<QuotaRep
 	const key = queryKey(opts);
 	let shared = inflightByKey.get(key);
 	if (!shared) {
+		// Captured before the query runs: initiation order decides which report may replace which snapshot.
+		const startedAt = ++querySeq;
 		const created = runQuery(opts).then((report) => {
 			// Only a successful query updates the cache: a failed, timed-out or unparsable run never poisons the TTL.
-			cacheByKey.set(cacheKey(opts), report);
+			writeReportIfNewest(cacheKey(opts), report, startedAt);
 			return report;
 		});
 		shared = created;
