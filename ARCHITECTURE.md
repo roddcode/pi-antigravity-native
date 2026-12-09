@@ -25,7 +25,7 @@
 
 1. Pi calls `streamAgy(model, context, options)`.
 2. `src/transcript.ts` splits `[system, tools] | history | latest` and computes a SHA-256 hash chain.
-3. `src/session-pool.ts` reuses a warm ACP session **only** when the hash chain extends the session's exact prefix, the previous turn ended cleanly (`end_turn` or our own tool-call cancel), and the prompt actually sent to ACP still digests to the transcript it claims to represent. A `onPayload` hook that changes the prompt withholds reuse and drops that Pi session's resume record. Otherwise it creates a fresh session (`session/new` without `--agent` or `systemPrompt.append`).
+3. `src/session-pool.ts` reuses a warm ACP session **only** when the hash chain extends the session's exact prefix and the previous turn ended cleanly (`end_turn` or our own tool-call cancel). A turn whose prompt reached ACP changed by a `onPayload` hook is not pooled at all: its digest no longer matches the transcript it would be reused for, and its Pi resume record is dropped. Otherwise it creates a fresh session (`session/new` without `--agent` or `systemPrompt.append`).
 4. `agy acp` streams `agent_thought_chunk` (→ Pi `thinking_start`/`thinking_delta`/`thinking_end`) and `agent_message_chunk` (→ `ToolCallStreamParser` → Pi `text_*` or `toolCall`).
 5. On the first complete `<pi_tool_call>` block (or a mapped native `agy` tool call), the bridge sends `session/cancel`, finishes the Pi stream with `stopReason: "toolUse"`, and returns the session to the pool (`idle`).
 6. Pi executes the tool with its own permissions and calls `streamAgy` again with the `toolResult`; the pooled session continues with only the new suffix.
@@ -45,7 +45,7 @@
 | Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract; fractions outside `[0, 1]` are rejected, never clamped | `tests/quota.test.ts`, `src/quota.ts` |
 | A quota source answers only for the sign-in mode it was emitted for, and an obsolete one stops answering | Extension tests across Google → API key → Google with an in-flight query | `tests/quota-source.test.ts`, `src/index.ts` |
 | A slower older query never overwrites a newer quota snapshot | Unit tests on cache write ordering | `tests/quota.test.ts`, `src/quota.ts` |
-| The effective ACP history matches Pi's transcript before a session is reused | Integration test with a mutating `onPayload` hook | `tests/acp-integration.test.ts`, `src/stream.ts` |
+| A conversation whose prompt a `onPayload` hook rewrote is never pooled or resumed as that transcript | Integration test with a mutating `onPayload` hook | `tests/acp-integration.test.ts`, `src/stream.ts` |
 | A request's budget covers pool admission, drain wait and replay parts | Deterministic deadline tests with a wedged peer still running | `tests/acp-integration.test.ts`, `src/session-pool.ts` |
 | Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
 | Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.27.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
