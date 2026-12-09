@@ -10,8 +10,8 @@ test("ConversationLocks: exclusive ownership and single-winner stale-PID takeove
 	const dir = await mkdtemp(path.join(os.tmpdir(), "agy-lock-test-"));
 	try {
 		const sessionId = "12345678-1234-1234-1234-123456789abc";
-		let deadPidAlive = true;
-		const isAlive = (pid: number) => (pid === 999_999 ? deadPidAlive : pid === process.pid);
+		const livePids = new Set([999_999, 1001, 1002]);
+		const isAlive = (pid: number) => livePids.has(pid);
 
 		const owner1 = new ConversationLocks(dir, 999_999, isAlive);
 		assert.equal(await owner1.acquire(sessionId), true);
@@ -22,13 +22,16 @@ test("ConversationLocks: exclusive ownership and single-winner stale-PID takeove
 		assert.equal(await contenderA.acquire(sessionId), false);
 
 		// Owner dies -> concurrent takeover race must yield strictly 1 winner.
-		deadPidAlive = false;
+		livePids.delete(999_999);
 		const results = await Promise.all([contenderA.acquire(sessionId), contenderB.acquire(sessionId)]);
 		const winners = results.filter(Boolean).length;
 		assert.equal(winners, 1, `expected strictly 1 takeover winner, got ${winners}`);
 
-		await contenderA.release(sessionId);
-		await contenderB.release(sessionId);
+		const [winner, loser] = results[0] ? [contenderA, contenderB] : [contenderB, contenderA];
+		assert.equal(await loser.acquire(sessionId), false, "the loser cannot take over while the winner is alive");
+		await winner.release(sessionId);
+		assert.equal(await loser.acquire(sessionId), true, "the loser can acquire after release");
+		await loser.release(sessionId);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
