@@ -2,7 +2,7 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
-## [0.1.1] - 2026-12-08
+## [0.1.1] - 2026-12-09
 
 ### Fixed
 - **Provider and account isolation:** a model whose provider or API is not the runtime's own account is refused before the transcript is read, a session is acquired or a callback runs, so a host mis-dispatch can no longer run an `agy` turn or report its answer, or its quota error, as another provider's. A model pinned to an alias removed by a rename is refused instead of being served by the account that kept the runtime.
@@ -21,7 +21,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 
 ### Changed
 - Documentation now states where the zero-token claim holds: `agy usage --json` only, for the default account. The `0.1.0` entry claimed zero tokens for the `--print` form, which was not verified and is not true.
-- Compatibility baseline recorded for `agy 1.5.26` (additive only against `1.5.25`: two `mcpCapabilities.http` capabilities).
+- Preparation against `agy 1.5.26` reported two added `mcpCapabilities.http` capabilities against `1.5.25`. The released candidate records the `agy 1.5.27` baseline instead: its only delta is `promptCapabilities.audio` turning on, which this bridge does not consume because it reads `embeddedContext` and `image` and sends no audio. The free probe reports `identical` against that baseline.
 
 ### Known limitations
 - When a tool cancel is ignored, new work waits for the retiring process and spends its own `timeoutMs` on that wait. The behavior has been tested with fake ACP, not a live `agy` turn.
@@ -29,6 +29,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - API-key mode proves the key is advertised and accepted, not that it served the process.
 - Cross-process persisted resume, conversation recording, the idle reaper and TTL trimming remain untested end to end; only the resume-record drop after a rewritten prompt has a regression. Prune throttling and failed-walk handling have focused tests; the integration suite does not exercise startup pruning.
 - POSIX process-group teardown is wired and unit-tested but not executed on this machine; CI must confirm the real descendant kill.
+- No authenticated `agy` turn or live quota measurement was possible for this release: the installed CLI answered `Eligibility check failed: Your current account is not eligible for Antigravity` for `agy usage --json`. The bridge treats that as a failed query and shows no numbers.
 
 ## [0.1.0] - 2026-12-07
 
