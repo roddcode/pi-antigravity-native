@@ -5,6 +5,8 @@
 // those classifiers already know (see evidence/pi-context-coordination.md), and they never contain a bare three-digit
 // number that could be misread as an HTTP status.
 
+import { createAssistantMessageDiagnostic, type AssistantMessageDiagnostic } from "@earendil-works/pi-ai";
+
 export type AgyErrorKind =
 	| "spawn"
 	| "exited"
@@ -148,4 +150,30 @@ export function noticeError(text: string): AgyError {
 
 export function emptyError(detail: string): AgyError {
 	return new AgyError("empty", `agy returned success but produced no model output: ${detail}`);
+}
+
+/** agy announces a plan reset inside its notice text, for example "Resets in 141h13m52s." (see noticeError). Only that
+ *  announcement is read: a quota error without one publishes no reset, and no reset is ever assumed. */
+const RESET_ANNOUNCEMENT = /\bResets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i;
+
+/** The reset agy announced, as an epoch timestamp; undefined when it announced none. */
+function announcedResetAt(message: string, now: number): number | undefined {
+	const match = RESET_ANNOUNCEMENT.exec(message);
+	if (!match) return undefined;
+	const [, hours, minutes, seconds] = match;
+	if (hours === undefined && minutes === undefined && seconds === undefined) return undefined;
+	const announced = (Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)) * 1000;
+	return announced > 0 ? now + announced : undefined;
+}
+
+/** The structured form of a failure for `AssistantMessage.diagnostics`, published beside the text pi's classifiers read.
+ *  `code` is the AgyErrorKind this failure was already classified with. The optional fields carry only what that
+ *  classification proves: today, agy's own reset announcement on a quota error. `scope` and `retryable` have no evidence
+ *  behind them here, so they are never emitted, and a reset is never synthesized. */
+export function agyErrorDiagnostic(error: AgyError): AssistantMessageDiagnostic {
+	const resetAt = error.kind === "quota" ? announcedResetAt(error.message, Date.now()) : undefined;
+	return createAssistantMessageDiagnostic("agy_error", error, {
+		code: error.kind,
+		...(resetAt === undefined ? {} : { resetAt }),
+	});
 }

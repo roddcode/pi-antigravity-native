@@ -7,6 +7,7 @@
 // as long as it needs.
 
 import {
+	appendAssistantMessageDiagnostic,
 	calculateCost,
 	createAssistantMessageEventStream,
 	type AssistantMessage,
@@ -24,6 +25,7 @@ import type { AcpContentBlock, AcpPromptResult, AcpUpdate, AcpUsage } from "./ac
 import { readBackendAttempts, stepCount, type BackendAttempt } from "./conversation-store.ts";
 import {
 	AgyError,
+	agyErrorDiagnostic,
 	backendFailedError,
 	emptyError,
 	exhaustedError,
@@ -749,9 +751,18 @@ async function run(
 		if (output.usage.totalTokens === 0 && replayUsages.some((usage) => usage !== undefined)) {
 			mapUsage(model, mergeUsage(replayUsages), output.usage);
 		}
-		output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-		output.errorMessage = options?.signal?.aborted ? "aborted" : runtime.decorateError(normalizeAgyError(error).message);
-		if (!options?.signal?.aborted) runtime.noteFailure(error);
+		const aborted = options?.signal?.aborted === true;
+		output.stopReason = aborted ? "aborted" : "error";
+		output.errorMessage = aborted ? "aborted" : runtime.decorateError(normalizeAgyError(error).message);
+		if (!aborted) {
+			// The text above is what pi's fallback classifiers read; the diagnostic is added beside it, never instead of it.
+			// The classification is the normalized one: a raw ACP failure that this bridge already words as quota, auth,
+			// context or exit is exactly the failure a report needs a code for. Only "other" stays text-only, because
+			// nothing proved what it was.
+			const normalized = normalizeAgyError(error);
+			if (normalized.kind !== "other") appendAssistantMessageDiagnostic(output, agyErrorDiagnostic(normalized));
+			runtime.noteFailure(error);
+		}
 		await lease?.finish(diverged ? { reusable: false, dropRecord: true } : { reusable: false });
 		stream.push({ type: "error", reason: output.stopReason, error: output });
 		stream.end();
