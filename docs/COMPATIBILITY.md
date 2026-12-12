@@ -6,7 +6,7 @@ Empirical verification record for `@roddcode/pi-antigravity-native`. Simulated t
 
 | Surface / Component | Version / Runtime | OS | Validation Level | Date | Reference |
 |---|---|---|---|---|---|
-| TypeScript build (`tsc --noEmit`) | TypeScript `5.9.3`, Node `22` / `24` | Windows, Linux, macOS | `ci` | 2026-12-12 | GitHub Actions run `48917349207` at `c70a2ca` (6/6 pass, release candidate `v0.2.0`) |
+| TypeScript build (`tsc --noEmit`) | TypeScript `5.9.3`, Node `22` / `24` | Windows, Linux, macOS | `ci` | 2026-12-12 | The six-job run of the released commit is linked in the `v0.2.0` release notes; the run for an earlier candidate was `48927425617` (6/6) |
 | Parser, native tool mapping, quota parser, status chip, doctor report (`sign-in` line, sanitized handshake failure and `agy` stderr tail), prune throttle | Node `24.22.3` | Windows 11 (x64) | `unit` (candidate, local) | 2026-12-11 | `tests/tool-protocol.test.ts`, `tests/native-tools.test.ts`, `tests/quota.test.ts`, `tests/doctor.test.ts`, `tests/prune.test.ts` |
 | Cross-process lock takeover & atomic writes | Node `22` / `24` | Windows, Linux, macOS | `unit` (concurrency) | 2026-12-07 | `tests/conversation-lock.test.ts` |
 | ACP streaming (thinking, toolUse, abort, crash recovery, 429 quota, concurrent tabs, provider/account route refusal, quota isolation, identity unknown) | Node `24.22.3`, fake ACP server | Windows 11 (x64) | `integration` (candidate, simulated) | 2026-12-08 | `tests/acp-integration.test.ts`, `tests/acp-process.test.ts` |
@@ -27,7 +27,7 @@ Empirical verification record for `@roddcode/pi-antigravity-native`. Simulated t
 
 ## Pending verification
 
-For `v0.2.0`: the CI row above is the definitive run for the candidate commit `c70a2ca`. The hosted jobs include the real POSIX descendant teardown that cannot run on this Windows machine. Present rows for `0.2.0` describe this candidate; the `live-authenticated` rows stay historical and belong to `0.1.0`.
+For `v0.2.0`: the definitive CI run is the one attached to the released commit, linked in the release notes; this document cannot name its own commit without a circular reference. The hosted jobs include the real POSIX descendant teardown that cannot run on this Windows machine. Rows labelled `0.2.0` describe this release; the `live-authenticated` rows stay historical and belong to `0.1.0`.
 
 No authenticated `agy` turn was run for `v0.1.1` or `v0.2.0`. `agy usage --json` answers `Eligibility check failed: Your current account is not eligible for Antigravity` on this machine, so the live quota path and the nine live qualification cases could not be measured. They are skipped, not approved. Routing, quota isolation, source retirement, the turn budget, history divergence, resume across a restart and the Gentle contracts are covered by simulated tests, and the protocol by the free contract probe.
 

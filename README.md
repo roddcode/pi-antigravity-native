@@ -25,7 +25,7 @@ Node.js `>= 22.19.0`, a signed-in Antigravity CLI (`agy >= 1.5.1`), and Pi `>= 1
 | Tools stay in Pi | On a tool call the bridge cancels the ACP turn and returns `stopReason: "toolUse"`. Pi runs the tool with its own approvals, cards and hooks, with no parked turn and no 180-second MCP timeout. |
 | Reasoning streams natively | `agent_thought_chunk` becomes Pi's `thinking_start` / `thinking_delta` / `thinking_end`, so thinking folds behave as they do with any other provider. |
 | Real images | Image inputs travel as ACP image blocks with SHA-256 digests, so warm session reuse survives a pasted screenshot. |
-| Quota without spending a turn | `agy usage --json` reports the default Google account's 5-hour and weekly windows, and it answers even while the quota is exhausted. Gentle Shell shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip and warnings at 20% and 0%. |
+| Quota without spending a turn | On the versions measured so far (`1.5.25` and `1.5.26`), `agy usage --json` runs no turn and reports the default Google account's 5-hour and weekly windows, answering even while the quota is exhausted. Gentle Shell shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip and warnings at 20% and 0%. |
 | Failures you can report | A classified failure carries a stable `code` in `AssistantMessage.diagnostics`, beside the readable message, so a `/bug` report names what happened instead of quoting a sentence. |
 | Several accounts | Extra accounts register their own providers (`agy-<alias>`), so a model list can span accounts. |
 | Cross-platform lifecycle | Zero direct runtime npm dependencies; the only peers are the Pi packages the host already provides. Process trees, atomic writes and PID-checked conversation locks are implemented against Node 22+ built-ins, `taskkill /T` on Windows and process groups on POSIX. |
@@ -35,7 +35,7 @@ Two things it deliberately does not do: it never reads, stores or transmits the 
 ## Quickstart
 
 1. `/agy-native doctor` checks the `agy` handshake, host detection and advertised models.
-2. `/agy-native quota` reads the default account's 5-hour and weekly limits without spending a turn.
+2. `/agy-native quota` reads the default account's 5-hour and weekly limits through `agy usage --json`, which spent no turn in the versions measured.
 3. `/model` lists the `agy/*` Gemini and Claude models.
 
 Sessions run with `agy`'s default agent (`agentScript=false`), so they cost what the CLI charges for a normal session.
@@ -46,7 +46,7 @@ Sessions run with `agy`'s default agent (`agentScript=false`), so they cost what
 |---|---|
 | `/agy-native` | Accounts and settings menu (TUI) or status summary (RPC/headless) |
 | `/agy-native doctor [id]` | Sanitized host, transport, handshake, compatibility and model report |
-| `/agy-native quota [id]` | 5-hour and weekly limits for the default account, from `agy usage --json` (0 tokens). An extra account or an API-key account reports quota as unavailable rather than showing another account's numbers |
+| `/agy-native quota [id]` | 5-hour and weekly limits for the default account, from `agy usage --json` (no turn spent in the measured versions). An extra account or an API-key account reports quota as unavailable rather than showing another account's numbers |
 | `/agy-native status` | Process state and pooled session counts per account |
 | `/agy-native accounts` | Configured accounts, providers and masked emails |
 | `/agy-native add <id> [alias]` | Add an extra Antigravity account (`agy-<alias>`) |
@@ -71,7 +71,7 @@ Full empirical matrix, including which rows are live and which are simulated: [d
 
 - **`agy` not found or not signed in:** confirm `agy --version` works in your shell, sign in with `agy`, and rerun `/agy-native doctor`.
 - **Duplicate or conflicting `agy/*` models:** uninstall any other Antigravity bridge before loading this package.
-- **HTTP 429 / quota exhausted:** `/agy-native quota` reads the default account's 5-hour and weekly buckets for Gemini versus Claude/GPT without spending a turn, including the reset `agy` announced. Wait for that reset; a second account is a separate decision, not a fix for the limit.
+- **HTTP 429 / quota exhausted:** `/agy-native quota` reads the default account's 5-hour and weekly buckets for Gemini versus Claude/GPT through `agy usage --json`, including the reset `agy` announced. Wait for that reset; a second account is a separate decision, not a fix for the limit.
 - **`Antigravity rejected this model route. Nothing was sent to agy.`:** a model whose provider or API does not belong to that Antigravity account reached the bridge and was refused before anything ran. Use `/model` to pick a model from the current provider of that account (`agy` or `agy-<alias>`).
 - **`Eligibility check failed`:** Antigravity refuses that Google account at the CLI level. The bridge surfaces it as a failed query and shows no numbers; verify the account in the Antigravity CLI first.
 - **Stuck session after an interrupted turn:** `/agy-native reset` (or `reset all`) terminates background `agy` processes and clears pooled sessions.
