@@ -30,6 +30,35 @@ export function sanitizePath(p: string, home: string = os.homedir()): string {
 	return p;
 }
 
+/** Replace every home-prefixed path inside free text (an error message, agy's stderr) with `~`. `sanitizePath` only
+ *  redacts a leading prefix; agy names its own files in the middle of a sentence, and those lines are pasted into bug
+ *  reports too. Matching is done on a slash-normalized copy, so `C:\\Users\\me` and `C:/Users/me` both redact, while the
+ *  returned text keeps its original separators. */
+export function sanitizeText(text: string, home: string = os.homedir()): string {
+	if (!text || !home) return text;
+	const needle = home.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+	if (!needle) return text;
+	const haystack = text.replace(/\\/g, "/").toLowerCase();
+	let out = "";
+	let from = 0;
+	for (;;) {
+		const at = haystack.indexOf(needle, from);
+		if (at < 0) return out + text.slice(from);
+		const before = at === 0 ? "" : text.charAt(at - 1);
+		const after = text.charAt(at + needle.length);
+		// A prefix match must end at a path boundary, and start one: C:/Users/USERNAME is not C:/Users/USER.
+		const startsSegment = before === "" || !/[A-Za-z0-9._~-]/.test(before);
+		const endsSegment = after === "" || after === "/" || after === "\\";
+		if (!startsSegment || !endsSegment) {
+			out += text.slice(from, at + 1);
+			from = at + 1;
+			continue;
+		}
+		out += `${text.slice(from, at)}~`;
+		from = at + needle.length;
+	}
+}
+
 /** True when running inside Gentle Shell (CLI or GPUI Desktop). */
 export function isGentleShellHost(env: NodeJS.ProcessEnv = process.env): boolean {
 	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
@@ -58,6 +87,13 @@ export async function buildDoctor(
 		`host: ${detectHost(options.mode)}   platform: ${process.platform}/${process.arch}   node: ${process.version}   transport: agy acp`,
 	);
 	lines.push(`command: ${sanitizePath(runtime.config.command)}   state dir: ${sanitizePath(runtime.stateDir)}`);
+	// The sign-in method is what `agy` was started with and what decides quota addressability (see
+	// `quotaUnavailableReason`), so the report states it instead of leaving it inferred from an absent account line.
+	lines.push(
+		runtime.authMode === "api-key"
+			? "sign-in: api-key (gemini-api-key; no subscription quota)"
+			: "sign-in: google (subscription quota reportable)",
+	);
 	if (account) {
 		const identity = runtime.identity;
 		lines.push(
@@ -83,7 +119,7 @@ export async function buildDoctor(
 	} catch (error) {
 		ok = false;
 		if (runtime.report) lines.push(...formatFeatureReport(runtime.report));
-		lines.push(`login/handshake: FAILED — ${describeError(error)}`);
+		lines.push(`login/handshake: FAILED — ${sanitizeText(describeError(error))}`);
 	}
 	const pool = runtime.pool.status();
 	lines.push(
@@ -110,7 +146,7 @@ export async function buildDoctor(
 	} else {
 		lines.push("quota: not queried yet (run /agy-native quota)");
 	}
-	if (pool.stderrTail.trim()) lines.push(`agy stderr (tail): ${pool.stderrTail.trim().split(/\r?\n/).slice(-3).join(" | ")}`);
+	if (pool.stderrTail.trim()) lines.push(`agy stderr (tail): ${sanitizeText(pool.stderrTail.trim().split(/\r?\n/).slice(-3).join(" | "))}`);
 	lines.push(ok ? "result: ready" : "result: NOT ready — fix the item above, then run /agy-native doctor again");
 	return { ok, lines };
 }
