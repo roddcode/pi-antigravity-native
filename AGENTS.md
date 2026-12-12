@@ -8,7 +8,7 @@
 
 ```sh
 pnpm install                  # install devDependencies (zero runtime deps)
-npx tsc --noEmit              # strict TypeScript check
+pnpm exec tsc --noEmit              # strict TypeScript check
 node --test tests/*.test.ts   # unit, concurrency, and fake-ACP integration tests
 node compat/probe-cli.ts      # free live drift probe against installed `agy` (0 tokens)
 npm pack --dry-run            # verify published tarball contents
@@ -26,10 +26,10 @@ npm pack --dry-run            # verify published tarball contents
 
 | Change | Required verification |
 |---|---|
-| `src/tool-protocol.ts`, `src/native-tools.ts` | `npx tsc --noEmit` + `tests/tool-protocol.test.ts` + `tests/native-tools.test.ts` |
-| `src/stream.ts`, `src/session-pool.ts`, `src/acp/*` | `npx tsc --noEmit` + `tests/acp-integration.test.ts` |
-| `src/quota.ts`, `src/doctor.ts` | `npx tsc --noEmit` + `tests/quota.test.ts` |
-| `src/conversation-lock.ts`, `src/atomic-write.ts` | `npx tsc --noEmit` + `tests/conversation-lock.test.ts` |
+| `src/tool-protocol.ts`, `src/native-tools.ts` | `pnpm exec tsc --noEmit` + `tests/tool-protocol.test.ts` + `tests/native-tools.test.ts` |
+| `src/stream.ts`, `src/session-pool.ts`, `src/acp/*` | `pnpm exec tsc --noEmit` + `tests/acp-integration.test.ts` |
+| `src/quota.ts`, `src/doctor.ts` | `pnpm exec tsc --noEmit` + `tests/quota.test.ts` |
+| `src/conversation-lock.ts`, `src/atomic-write.ts` | `pnpm exec tsc --noEmit` + `tests/conversation-lock.test.ts` |
 | `agy` version upgrade | `node compat/probe-cli.ts` + update `compat/baselines/` & `compat/matrix.json` |
 | Release / packaging | All tests green + `npm pack --dry-run` + `docs/COMPATIBILITY.md` updated |
 
@@ -42,7 +42,7 @@ npm pack --dry-run            # verify published tarball contents
 
 ## Definition of Done
 
-1. `npx tsc --noEmit` exits 0.
+1. `pnpm exec tsc --noEmit` exits 0.
 2. `node --test tests/*.test.ts` passes with 0 failures on Windows.
 3. No unverified claims added to `README.md` or `docs/COMPATIBILITY.md`.
 4. Any new invariant has a deterministic test or is explicitly marked `GAP` in `ARCHITECTURE.md`.
