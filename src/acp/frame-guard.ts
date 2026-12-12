@@ -17,6 +17,20 @@
  *  with no newline for 32MB is a flood, not a frame. */
 export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
+/** Outbound counterpart of the inbound ceiling: a frame we are about to write
+ *  must fit the same cap the peer is held to. Returns the error to fail the
+ *  call with, or null when the frame fits.
+ *
+ *  A breach fails only that call. The frame is never truncated (the peer would
+ *  have to reassemble a frame it cannot bound) and the session is not aborted
+ *  (other sessions share this process and its stdio). The measure is UTF-8
+ *  bytes, which is what the peer's read buffer actually holds. */
+export function outboundFrameError(frame: string, detail: string): Error | null {
+	const bytes = Buffer.byteLength(frame, "utf8");
+	if (bytes <= MAX_FRAME_BYTES) return null;
+	return new Error(`outbound ACP frame too large: ${bytes} bytes (cap ${MAX_FRAME_BYTES}) for ${detail}; not sent`);
+}
+
 const NOISE_MARKERS = ["Opening in existing browser session."];
 
 /** True when a complete line is pure known noise: drop before parsing. */

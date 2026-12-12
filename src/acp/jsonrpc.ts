@@ -16,7 +16,7 @@
 //   - `abortAll()` rejects every pending request (Gate D teardown: no promise
 //     survives a killed connection).
 
-import { isKnownNoiseLine, MAX_FRAME_BYTES, stripGluedNoise } from "./frame-guard.ts";
+import { isKnownNoiseLine, MAX_FRAME_BYTES, outboundFrameError, stripGluedNoise } from "./frame-guard.ts";
 
 export interface JsonRpcErrorShape {
 	code: number;
@@ -146,6 +146,7 @@ export class JsonRpcSession {
 			return;
 		}
 		if (msg.method === undefined) return;
+		const method = msg.method;
 		// Server-to-client request: must be answered with the same id. The
 		// handler is always invoked through Promise.resolve() so a synchronous
 		// throw can never escape into the reader loop.
@@ -153,14 +154,17 @@ export class JsonRpcSession {
 			const id = msg.id;
 			const handler = this.#opts.onRequest;
 			if (!handler) {
-				this.#sendError(id, -32601, `client does not support method: ${msg.method}`);
+				this.#sendError(id, -32601, `client does not support method: ${method}`);
 				return;
 			}
 			void Promise.resolve()
-				.then(() => handler(msg.method as string, msg.params))
+				.then(() => handler(method, msg.params))
 				.then((result) => {
 					if (this.#aborted) return;
-					this.#send(JSON.stringify({ jsonrpc: "2.0", id, result: result ?? {} }));
+					const frame = JSON.stringify({ jsonrpc: "2.0", id, result: result ?? {} });
+					const tooLarge = outboundFrameError(frame, `response to ${method}`);
+					if (tooLarge) this.#sendError(id, -32000, tooLarge.message);
+					else this.#send(frame);
 				})
 				.catch((err: unknown) => {
 					if (this.#aborted) return;
@@ -175,16 +179,33 @@ export class JsonRpcSession {
 
 	#sendError(id: number | string, code: number, message: string): void {
 		if (this.#aborted) return;
-		this.#send(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }));
+		const frame = JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
+		const tooLarge = outboundFrameError(frame, `error response to ${id}`);
+		if (!tooLarge) {
+			this.#send(frame);
+			return;
+		}
+		// The message itself was the flood: answer with the cap report instead, so
+		// the peer never waits on a response it could not bound.
+		this.#send(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: tooLarge.message } }));
 	}
 
 	/** Send a request. Resolves with the result value; rejects on error
-	 *  responses (JsonRpcResponseError), timeouts, or abortAll(). */
+	 *  responses (JsonRpcResponseError), timeouts, over-cap frames, or
+	 *  abortAll(). */
 	request(method: string, params?: unknown, timeoutMs?: number): Promise<unknown> {
 		if (this.#aborted) return Promise.reject(new Error("connection aborted"));
 		const id = this.#nextId++;
 		const effective = timeoutMs ?? this.#opts.defaultTimeoutMs ?? 0;
 		return new Promise<unknown>((resolve, reject) => {
+			const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} });
+			const tooLarge = outboundFrameError(frame, `request ${method}`);
+			if (tooLarge) {
+				// Fail this call only: the peer never receives a frame it cannot bound,
+				// and nothing is left pending behind the rejection.
+				reject(tooLarge);
+				return;
+			}
 			const pending: Pending = { resolve, reject, method };
 			if (effective > 0) {
 				pending.timer = setTimeout(() => {
@@ -194,7 +215,7 @@ export class JsonRpcSession {
 				pending.timer.unref?.();
 			}
 			this.#pending.set(id, pending);
-			this.#send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} }));
+			this.#send(frame);
 		});
 	}
 
