@@ -19,6 +19,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - Prompt fidelity: command-looking user text reaches ACP verbatim, with no zero-width insertion.
 
 ### Known limitations
+- **Publication decision:** the nine skipped live cases do not block this release. They stay documented as skipped, and CI plus the isolated tarball load are the evidence that ships with the version.
 - The live qualification suite has never been executed: Antigravity answered `Eligibility check failed` for this machine's account, so its nine cases remain unproven against a real `agy`.
 - Whether `agy` acts on command-looking prompt text is still unproven; the bridge does not rewrite user prose.
 - Cross-process resume of a conversation prompted by another client falls back to a replay, which is the tested behaviour.

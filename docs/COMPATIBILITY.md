@@ -19,7 +19,7 @@ Empirical verification record for `@roddcode/pi-antigravity-native`. Simulated t
 | Standalone Pi Coding Agent (isolated unpacked tarball install) | `pi 1.7.0`, `agy 1.5.25` | Windows 11 (x64) | `live-authenticated` (**0.1.0 only**) | 2026-12-07 | Isolated `PI_CODING_AGENT_DIR` smoke test (`agy/gemini-4-neon`, thinking streaming, native `read` tool); predates `v0.1.1` |
 | v0.1.1 tarball contents | npm CLI | Windows 11 (x64) | `packaging` (candidate, local) | 2026-12-08 | `npm pack` (60 entries) |
 | v0.1.1 standalone Pi and Gentle Shell CLI installation | Pi RPC, Gentle Shell CLI launcher, separate temporary home per host | Windows 11 (x64) | `host-registration` (no inference) | 2026-12-08 | Both hosts installed the unpacked tarball and exposed `agy-native` via RPC `get_commands` |
-| v0.2.0 tarball contents | npm CLI, 61 entries | Windows 11 (x64) | `packaging` (candidate, local) | 2026-12-12 | `npm pack`; no `tests/`, `odd/`, backlog or roadmap path inside |
+| v0.2.0 tarball contents | npm CLI, 62 entries | Windows 11 (x64) | `packaging` (candidate, local) | 2026-12-12 | `npm pack`; no `tests/`, `odd/`, backlog or roadmap path inside |
 | v0.2.0 clean npm install | fresh temp project, `npm install <tarball>` | Windows 11 (x64) | `host-load` (no inference) | 2026-12-12 | Extension entry loaded through the same jiti loader Pi uses; diagnostics and the outbound frame guard present in the installed tree |
 | Persisted resume across a process restart | fake ACP with agy's SQLite conversation store | Windows 11 (x64) | `integration` (simulated) | 2026-12-12 | `tests/acp-integration.test.ts`: reattach via `session/resume` after `SIGKILL`, model and thinking level reapplied; a stale record forces a clean replay |
 | Gentle host contracts | `gentle-pi 5.1.0`, `pi-ai 1.8.0` | Windows 11 (x64) | `conformance` (simulated) | 2026-12-12 | `tests/gentle-conformance.test.ts`: usage-source shape and refresh, event order, malformed quota degradation, fallback identity |
@@ -33,4 +33,4 @@ No authenticated `agy` turn was run for `v0.1.1` or `v0.2.0`. `agy usage --json`
 
 The conformance row is simulated on purpose: it proves what the bridge emits on the host contracts (`gentle-pi:usage-source/v1`, Pi's stream events, provider and api ids) against a fake ACP peer and a fake free `agy usage`, with no live `agy`, no credentials and no token spend. It does not re-measure a live Gentle Shell session on this release; the `live-authenticated` Gentle Shell row above still belongs to `0.1.0`.
 
-The published tarball was verified by integrity: the registry artifact and a local `npm pack` of commit `4944611` produce the same SHA-512.
+For `0.2.0` the integrity procedure is the same one used for `0.1.1`: `npm pack --json` of the candidate commit records `shasum` (SHA-1, 40 hex characters) and `integrity` (SHA-512, base64), and those two values must match what the registry reports after publication. `dist.shasum` is SHA-1; it is not a SHA-256 digest.
