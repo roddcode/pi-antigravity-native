@@ -15,7 +15,7 @@
 | `src/conversation-lock.ts` | Cross-process exclusive lock files (`<id>.lock`) with stale-PID takeover guard |
 | `src/conversation-store.ts` | Read-only `node:sqlite` inspection of `agy` step counts and silent backend retry detection |
 | `src/quota.ts` | Subscription quota from the free `agy usage --json` (default Google account only; an extra account or an API-key account reports unavailable), contract-domain fraction validation without clamping, newest-initiation cache ordering, in-flight deduplication, `onResponse` headers |
-| `src/doctor.ts` | Sanitized diagnostics with host detection (`Pi`, `Gentle Shell`, `Gentle Shell Desktop RPC`) |
+| `src/doctor.ts` | Sanitized diagnostics with host detection (`Pi`, `Gentle Shell`, `Gentle Shell Desktop RPC`), the sign-in method in effect, and home-path redaction for both stored paths and free text (a failed handshake, agy's stderr tail) |
 | `src/acp/*` | NDJSON JSON-RPC transport, frame size guard, Windows `taskkill /T` and POSIX process-group teardown, isolated staging dir (`toolPermission: "strict"`) |
 | `src/account-manager.ts`, `src/accounts.ts` | Multi-account isolation (`agy-<alias>`), identity verification, optional Gemini API-key mode |
 | `src/ui/menu.ts`, `src/ui/panel.ts` | TUI overlay with automatic `ui.select`/`ui.input`/`ui.confirm` fallback for RPC/headless hosts |
@@ -37,21 +37,26 @@
 | Tool-call parsing is chunk-invariant and never throws on malformed JSON | Deterministic split-position & malformed-JSON unit tests | `tests/tool-protocol.test.ts` |
 | Native `agy` tool calls map to active Pi tools and rebase bridge workDir paths | Unit tests + strict `toolPermission` deny-all fence | `tests/native-tools.test.ts`, `src/acp/connection.ts` |
 | Nothing is parked during Pi tool execution (no 180s MCP timeout / no `tool-result-no-active-turn` race) | Integration test verifying `busy === 0`, `idle === 1` after `toolUse` + clean continuation | `tests/acp-integration.test.ts` |
-| Thinking streams via native Pi `thinking_*` events without synthetic tool-noise blocks | Integration test asserting `thinking_start/delta/end` from `agent_thought_chunk` | `tests/acp-integration.test.ts` |
+| Thinking streams via native Pi `thinking_*` events without synthetic tool-noise blocks | Integration test asserting `thinking_start/delta/end` from `agent_thought_chunk`, plus a conformance test on the whole ordered, paired sequence (`start`, `thinking_*`, `text_*`, `done`) | `tests/acp-integration.test.ts`, `tests/gentle-conformance.test.ts` |
 | User abort mid-reasoning cancels cleanly and never poisons the next turn | Adversarial integration test with `AbortController` | `tests/acp-integration.test.ts` |
 | ACP process death mid-turn surfaces an explicit error and recovers on the next turn | Adversarial integration test (`process.exit(42)`) | `tests/acp-integration.test.ts` |
 | Concurrent tabs/sessions stay isolated in distinct ACP sessions | Concurrent dual-session integration test | `tests/acp-integration.test.ts` |
 | Stale-PID lock takeover yields strictly one winner; atomic writes never corrupt JSON | Concurrency & atomic-write unit tests | `tests/conversation-lock.test.ts` |
-| Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract; fractions outside `[0, 1]` are rejected, never clamped | `tests/quota.test.ts`, `src/quota.ts` |
+| Quota reporting never fabricates percentages and maps Gemini vs Claude buckets accurately | Unit tests + `source: "reported"` contract; fractions outside `[0, 1]` are rejected, never clamped, and a malformed or out-of-domain `agy usage --json` answer makes the Gentle usage source answer `undefined` instead of re-serving the previous numbers | `tests/quota.test.ts`, `tests/gentle-conformance.test.ts`, `src/quota.ts` |
 | A quota source answers only for the sign-in mode it was emitted for, and an obsolete one stops answering | Extension tests across Google → API key → Google with an in-flight query | `tests/quota-source.test.ts`, `src/index.ts` |
 | A slower older query never overwrites a newer quota snapshot | Unit tests on cache write ordering | `tests/quota.test.ts`, `src/quota.ts` |
 | A conversation whose prompt a `onPayload` hook rewrote is never pooled or resumed as that transcript | Integration test with a mutating `onPayload` hook | `tests/acp-integration.test.ts`, `src/stream.ts` |
 | A request's budget covers pool admission, drain wait and replay parts | Deterministic deadline tests with a wedged peer still running | `tests/acp-integration.test.ts`, `src/session-pool.ts` |
-| Diagnostics redact user home paths before display | Unit test on `sanitizePath` & `detectHost` | `tests/quota.test.ts`, `src/doctor.ts` |
+| Diagnostics redact user home paths before display | Unit tests on `sanitizePath`, `sanitizeText` and `detectHost`, plus a failed handshake and a stderr tail that both carry the home path | `tests/doctor.test.ts`, `src/doctor.ts` |
+| The usage source Gentle Shell consumes keeps the host's descriptor contract (`schema`, provider id pattern, `fetch`, `pendingNote`) and re-reads agy on every fetch | Conformance tests against the `gentle-pi 5.1.0` contract: descriptor acceptance, exactly the typed `ProviderUsage` fields, and a second fetch that reflects the new payload | `tests/gentle-conformance.test.ts`, `src/quota.ts` |
+| Models registered before the first handshake belong to the account that registered them | Conformance test on the static fallback list for the default account and an extra account (`agy`/`agy-acp` vs `agy-work`/`agy-acp-work`) and on the sign-in surface (subscription vs billed key) | `tests/gentle-conformance.test.ts`, `src/provider.ts` |
 | Live `agy` protocol compatibility is verified without burning quota | Free drift probe against committed baseline (`agy-1.5.27.json`) | `compat/probe-cli.ts`, `compat/matrix.json` |
 
 ## Known gaps
 
+- **Usage-source registration in the doctor:** which `gentle-pi:usage-source/v1` descriptors this extension actually emitted lives in `src/index.ts` (`activeSources`, `hydrated`), and `buildDoctor` receives only the runtime. The report therefore states the sign-in method and its quota addressability, not registration health (GAP).
+- **Last ACP error in the doctor:** `AcpProcess.lastError` is not exposed by `SessionPool.status()`, so the report can show the last handshake failure and agy's stderr tail, both sanitized, but not a turn-level failure that happened while the handshake was fine (GAP).
+- **Gentle Shell version in the doctor:** no host declares a version to extensions. `GENTLE_SHELL_VERSION` is read as a detection flag only (`gentle-pi 5.1.0` never sets it), so the report names the host surface without a version.
 - **Wedged tool cancel:** when `agy` ignores `session/cancel` past the grace period, Pi still receives `toolUse`, and the bridge discards the affected session. The shared process stops accepting work and retires after already-running turns finish. A new request spends its own `timeoutMs` budget on that wait and, when the budget expires, sends nothing and cancels nobody. This behavior is verified with fake ACP, not a live `agy` cancel.
 - **Conversation-store step check:** `checkConversation` compares a `COUNT(*)` against `WHERE idx >= ?`, which is only correct for a dense, zero-based `idx`. No `<sessionId>.db` fixture proves it (GAP).
 - **API-key post-start proof:** API-key mode checks that `gemini-api-key` is advertised and accepted, not that the key, rather than the keyring login, served the process.
