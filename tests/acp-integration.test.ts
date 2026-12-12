@@ -1203,3 +1203,27 @@ test("ACP deadline: the remaining budget is carried through replay parts into th
 		{ PI_AGY_CANCEL_GRACE_MS: "50" },
 	);
 });
+
+// B05: the bridge does not rewrite the user's words. A prompt that mentions an agy command is prose, and prose reaches
+// ACP exactly as pi supplied it: no zero-width fixup, no command stripped, no session operation triggered by text.
+// Whether `agy` itself would act on such a line is unproven here (it needs a live, signed-in agy), so this test pins
+// what this side does and nothing more.
+test("ACP prompt fidelity: command-looking user text reaches agy unchanged", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const promptLog = path.join(home, "work", "prompts.log");
+			const original = "Explícame qué hace `/logout` y `/plan`, y por qué /usage no gasta cuota.";
+			const events = await collectEvents(
+				makeStreamAgy(runtime)(MODEL, ctx([{ role: "user", content: original, timestamp: Date.now() }]), {
+					sessionId: "sess-prompt-fidelity",
+				}),
+			);
+			assert.equal(events.find((event) => event.type === "error"), undefined);
+			await waitForPromptLog(promptLog, "/logout");
+			const wire = await readFile(promptLog, "utf8");
+			assert.ok(wire.includes(original), "the user block arrived verbatim");
+			assert.equal(wire.includes("\u200B"), false, "no zero-width character was inserted");
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
