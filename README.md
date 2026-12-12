@@ -26,6 +26,7 @@ Node.js `>= 22.19.0`, a signed-in Antigravity CLI (`agy >= 1.5.1`), and Pi `>= 1
 | Reasoning streams natively | `agent_thought_chunk` becomes Pi's `thinking_start` / `thinking_delta` / `thinking_end`, so thinking folds behave as they do with any other provider. |
 | Real images | Image inputs travel as ACP image blocks with SHA-256 digests, so warm session reuse survives a pasted screenshot. |
 | Quota without spending a turn | `agy usage --json` reports the default Google account's 5-hour and weekly windows, and it answers even while the quota is exhausted. Gentle Shell shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip and warnings at 20% and 0%. |
+| Failures you can report | A classified failure carries a stable `code` in `AssistantMessage.diagnostics`, beside the readable message, so a `/bug` report names what happened instead of quoting a sentence. |
 | Several accounts | Extra accounts register their own providers (`agy-<alias>`), so a model list can span accounts. |
 | Native Windows lifecycle | Zero runtime npm dependencies. Process trees, atomic writes and PID-checked conversation locks are implemented against Node 22+ built-ins, `taskkill /T` on Windows and process groups on POSIX. |
 

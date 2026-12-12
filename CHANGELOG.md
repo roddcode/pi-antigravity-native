@@ -2,6 +2,27 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.2.0] - 2026-12-12
+
+### Added
+- **Structured error diagnostics:** a failure the bridge classified now publishes `AssistantMessage.diagnostics` with `type: "agy_error"` and `details.code` taken from the existing classification, beside the readable `errorMessage` that Pi's fallback classifiers match. `resetAt` appears only when `agy` announced a reset on a quota error; `scope` and `retryable` are never invented. A failure nothing recognises stays text-only, and an aborted turn stays an abort with no structure. Gentle reads this field when it builds a `/bug` report; it does not change the model or quota labels in the UI.
+- **Live qualification suite:** `tests/live-qualification.test.ts` runs nine cases against a real, signed-in `agy` only when `PI_AGY_QUALIFY=1`. Without it every case is skipped with that reason, and the file opens no process, socket or credential.
+
+### Fixed
+- **Outbound frame cap:** a frame this bridge is about to write above 32 MiB now fails only that call with an explicit error, instead of being written unbounded. Responses and error frames degrade to a controlled `-32000` reply so a peer is never left waiting, and other sessions on the shared process are untouched.
+- **Doctor:** the report states the effective sign-in method and whether subscription quota is reportable, and redacts home paths that appear *inside* a handshake failure or `agy` stderr tail, not only at the start of a line.
+- **SQLite worker:** a completed conversation-store read used to keep the host process alive for up to 30 seconds. The worker is now referenced only while a query is outstanding and released as soon as the queue is empty.
+
+### Tests
+- Persisted resume across a real process restart: the conversation is reattached with `session/resume`, model and thinking level reapplied, and a stale record forces a clean replay instead of a wrong attach.
+- Gentle conformance: usage-source descriptor and refresh, ordered stream event sequence, malformed and out-of-domain quota degradation, and fallback provider identity.
+- Prompt fidelity: command-looking user text reaches ACP verbatim, with no zero-width insertion.
+
+### Known limitations
+- The live qualification suite has never been executed: Antigravity answered `Eligibility check failed` for this machine's account, so its nine cases remain unproven against a real `agy`.
+- Whether `agy` acts on command-looking prompt text is still unproven; the bridge does not rewrite user prose.
+- Cross-process resume of a conversation prompted by another client falls back to a replay, which is the tested behaviour.
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixed
