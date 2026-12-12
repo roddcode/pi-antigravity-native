@@ -16,7 +16,7 @@
 | `src/conversation-store.ts` | Read-only `node:sqlite` inspection of `agy` step counts and silent backend retry detection |
 | `src/quota.ts` | Subscription quota from the free `agy usage --json` (default Google account only; an extra account or an API-key account reports unavailable), contract-domain fraction validation without clamping, newest-initiation cache ordering, in-flight deduplication, `onResponse` headers |
 | `src/doctor.ts` | Sanitized diagnostics with host detection (`Pi`, `Gentle Shell`, `Gentle Shell Desktop RPC`), the sign-in method in effect, and home-path redaction for both stored paths and free text (a failed handshake, agy's stderr tail) |
-| `src/acp/*` | NDJSON JSON-RPC transport, frame size guard, Windows `taskkill /T` and POSIX process-group teardown, isolated staging dir (`toolPermission: "strict"`) |
+| `src/acp/*` | NDJSON JSON-RPC transport, per-frame size guard in both directions (32 MiB per JSON-RPC frame, not a cap on a turn's accumulated output or on total memory), Windows `taskkill /T` and POSIX process-group teardown, isolated staging dir (`toolPermission: "strict"`) |
 | `src/account-manager.ts`, `src/accounts.ts` | Multi-account isolation (`agy-<alias>`), identity verification, optional Gemini API-key mode |
 | `src/ui/menu.ts`, `src/ui/panel.ts` | TUI overlay with automatic `ui.select`/`ui.input`/`ui.confirm` fallback for RPC/headless hosts |
 | `compat/*` | Free drift probe (`compat/probe-cli.ts`), committed `agy` baselines, version matrix (`compat/matrix.json`) |

@@ -9,7 +9,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - **Live qualification suite:** `tests/live-qualification.test.ts` runs nine cases against a real, signed-in `agy` only when `PI_AGY_QUALIFY=1`. Without it every case is skipped with that reason, and the file opens no process, socket or credential.
 
 ### Fixed
-- **Outbound frame cap:** a frame this bridge is about to write above 32 MiB now fails only that call with an explicit error, instead of being written unbounded. Responses and error frames degrade to a controlled `-32000` reply so a peer is never left waiting, and other sessions on the shared process are untouched.
+- **Outbound frame cap:** a JSON-RPC frame this bridge is about to write above 32 MiB now fails only that call with an explicit error, instead of being written unbounded. Responses and error frames degrade to a controlled `-32000` reply so a peer is never left waiting, and other sessions on the shared process are untouched. This bounds a single frame; it is not a cap on a turn's accumulated output, on pending messages or on total memory.
 - **Doctor:** the report states the effective sign-in method and whether subscription quota is reportable, and redacts home paths that appear *inside* a handshake failure or `agy` stderr tail, not only at the start of a line.
 - **SQLite worker:** a completed conversation-store read used to keep the host process alive for up to 30 seconds. The worker is now referenced only while a query is outstanding and released as soon as the queue is empty.
 
