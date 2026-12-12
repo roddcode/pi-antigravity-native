@@ -74,7 +74,6 @@ test("diagnostics: a classified turn failure publishes its code beside the uncha
 		assert.equal(diagnostic.type, "agy_error");
 		assert.equal(typeof diagnostic.timestamp, "number");
 		assert.equal(diagnostic.error?.name, "AgyError");
-		assert.match(diagnostic.error?.message ?? "", /^agy exited with status 42/);
 		assert.deepEqual(diagnostic.details, { code: "exited" });
 
 		// The next turn on the recovered process is an ordinary answer: nothing is attached to a success.
@@ -164,4 +163,19 @@ test("diagnostics: agy's announced quota reset is the only reset published", () 
 	assert.deepEqual(silent.details, { code: "quota" });
 	const elsewhere = agyErrorDiagnostic(new AgyError("stalled", `agy stalled for 90s with no output (${notice})`));
 	assert.deepEqual(elsewhere.details, { code: "stalled" });
+});
+
+test("diagnostics: the shared report never carries a home path or a stack", () => {
+	// A diagnostic can travel in a /bug report. Pi's own helper copies error.stack verbatim, and a stack names the
+	// operator's absolute paths, so the bridge builds the entry itself: redacted message, no stack, code preserved.
+	const home = os.homedir();
+	const leaking = new AgyError("spawn", `agy spawn failed: could not start ${path.join(home, "secret", "agy.exe")} (token=sk-live-ABCDEF123456)`);
+	const diagnostic = agyErrorDiagnostic(leaking);
+	assert.equal(diagnostic.error?.stack, undefined, "no stack travels with the report");
+	assert.equal(diagnostic.error?.message?.includes(home), false, "the home prefix is redacted");
+	assert.match(diagnostic.error?.message ?? "", /~[\\/]secret/i, "the path stays readable but redacted to the home marker");
+	assert.equal(diagnostic.error?.message?.includes("sk-live-ABCDEF123456"), false, "a credential-shaped value is removed");
+	assert.match(diagnostic.error?.message ?? "", /token=<redacted>/);
+	assert.equal(diagnostic.details?.code, "spawn", "the classification survives for fallback chains");
+	assert.equal(leaking.message.includes(home), true, "the readable error keeps its text for pi's classifiers");
 });

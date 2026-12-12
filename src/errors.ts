@@ -5,7 +5,8 @@
 // those classifiers already know (see evidence/pi-context-coordination.md), and they never contain a bare three-digit
 // number that could be misread as an HTTP status.
 
-import { createAssistantMessageDiagnostic, type AssistantMessageDiagnostic } from "@earendil-works/pi-ai";
+import type { AssistantMessageDiagnostic } from "@earendil-works/pi-ai";
+import { redactForReport } from "./redact.ts";
 
 export type AgyErrorKind =
 	| "spawn"
@@ -169,11 +170,17 @@ function announcedResetAt(message: string, now: number): number | undefined {
 /** The structured form of a failure for `AssistantMessage.diagnostics`, published beside the text pi's classifiers read.
  *  `code` is the AgyErrorKind this failure was already classified with. The optional fields carry only what that
  *  classification proves: today, agy's own reset announcement on a quota error. `scope` and `retryable` have no evidence
- *  behind them here, so they are never emitted, and a reset is never synthesized. */
+ *  behind them here, so they are never emitted, and a reset is never synthesized.
+ *
+ *  Privacy boundary: this diagnostic can travel in a `/bug` report, so it carries the redacted message and no stack. Pi's
+ *  `createAssistantMessageDiagnostic` copies `error.stack` verbatim, and a stack from this process names the operator's
+ *  absolute paths; the readable `errorMessage` keeps the full text because pi's fallback classifiers match on it. */
 export function agyErrorDiagnostic(error: AgyError): AssistantMessageDiagnostic {
 	const resetAt = error.kind === "quota" ? announcedResetAt(error.message, Date.now()) : undefined;
-	return createAssistantMessageDiagnostic("agy_error", error, {
-		code: error.kind,
-		...(resetAt === undefined ? {} : { resetAt }),
-	});
+	return {
+		type: "agy_error",
+		timestamp: Date.now(),
+		error: { name: error.name, message: redactForReport(error.message) },
+		details: { code: error.kind, ...(resetAt === undefined ? {} : { resetAt }) },
+	};
 }
