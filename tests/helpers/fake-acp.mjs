@@ -1,9 +1,133 @@
 // Cross-platform fake `agy acp` server (NDJSON JSON-RPC 2.0 over stdio) for deterministic integration tests.
-import { appendFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import readline from "node:readline";
 
-let sessionSeq = 0;
+// agy's own conversation store is what lets a conversation outlive the process that created it. This fake keeps one only
+// when the caller passes `--gemini-dir` (the bridge does), and appends the USER_INPUT step agy writes for each client
+// prompt, so a later process can reopen the conversation with `session/resume` as the real CLI does.
+let DatabaseSync;
+try {
+	({ DatabaseSync } = createRequire(import.meta.url)("node:sqlite"));
+} catch {
+	// Older Node: no store, so a resume can only replay (the bridge itself degrades the same way without node:sqlite).
+	DatabaseSync = undefined;
+}
+
+const argv = process.argv.slice(2);
+const argValue = (name) => {
+	const index = argv.indexOf(name);
+	return index >= 0 ? argv[index + 1] : undefined;
+};
+const geminiDir = argValue("--gemini-dir");
+const conversationsDir = geminiDir ? path.join(geminiDir, "antigravity-cli", "conversations") : undefined;
+/** agy's `steps.step_type` for a prompt sent by a client (measured on 1.5.17; see src/conversation-store.ts). */
+const USER_INPUT_STEP_TYPE = 14;
+const SESSION_ID = /^[A-Za-z0-9-]{8,64}$/;
+
+function conversationDbPath(sessionId) {
+	if (!conversationsDir || !DatabaseSync || !SESSION_ID.test(sessionId)) return undefined;
+	const file = path.join(conversationsDir, `${sessionId}.db`);
+	return existsSync(file) ? file : undefined;
+}
+
+/** What agy's store would answer about a stored conversation. */
+function conversationSummary(sessionId) {
+	const file = conversationDbPath(sessionId);
+	if (!file) return undefined;
+	let db;
+	try {
+		db = new DatabaseSync(file);
+		const prompts = Number(db.prepare("SELECT COUNT(*) AS n FROM steps WHERE step_type = ?").get(USER_INPUT_STEP_TYPE)?.n ?? 0);
+		const first = db.prepare("SELECT step_payload AS payload FROM steps WHERE step_type = ? ORDER BY idx LIMIT 1").get(USER_INPUT_STEP_TYPE)?.payload;
+		return { prompts, first: typeof first === "string" ? first : Buffer.from(first ?? "").toString("utf8") };
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			db?.close();
+		} catch {
+			// already closed
+		}
+	}
+}
+
+/** Append the step agy records for a client prompt (this process, or the `--external-prompt` client below). */
+function appendInputStep(sessionId, text) {
+	if (!conversationsDir || !DatabaseSync || !SESSION_ID.test(sessionId)) return false;
+	mkdirSync(conversationsDir, { recursive: true });
+	let db;
+	try {
+		db = new DatabaseSync(path.join(conversationsDir, `${sessionId}.db`));
+		db.exec("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)");
+		const idx = Number(db.prepare("SELECT COUNT(*) AS n FROM steps").get()?.n ?? 0);
+		db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(idx, USER_INPUT_STEP_TYPE, text);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		try {
+			db?.close();
+		} catch {
+			// already closed
+		}
+	}
+}
+
+// Test aid: one-shot "another client" that continues a stored conversation (another pi window, a branch) without
+// speaking ACP. It is what makes a recorded conversation stale for the bridge.
+if (argv.includes("--external-prompt")) {
+	const stored = appendInputStep(argValue("--session") ?? "", argValue("--text") ?? "another client prompt");
+	if (!stored) process.stderr.write("fake-acp: no conversation store to continue\n");
+	process.exit(stored ? 0 : 1);
+}
+
 const activeCancels = new Map();
+/** How this process opened each session (`new` or `resume`) and the config options applied to it. */
+const sessions = new Map();
+let resumeCalls = 0;
+
+function sessionState(via) {
+	return { via, model: "gemini-4-neon", thought: "medium" };
+}
+
+function configOptions() {
+	return [
+		{
+			id: "model",
+			name: "Model",
+			category: "model",
+			currentValue: "gemini-4-neon",
+			options: [
+				{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
+				{ value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+			],
+		},
+		{
+			id: "thought_level",
+			name: "Thinking",
+			category: "thought_level",
+			currentValue: "medium",
+			options: [
+				{ value: "low", name: "Low" },
+				{ value: "medium", name: "Medium" },
+				{ value: "high", name: "High" },
+			],
+		},
+	];
+}
+
+/** Reports which process opened the session, with which identity, and what the conversation held before this prompt.
+ *  agy's store keeps the whole prompt (pi's system text included), so the stored first prompt is abbreviated at both
+ *  ends: the newest input is what a test asserts on. */
+function resumeReport(sessionId, held) {
+	const state = sessions.get(sessionId) ?? sessionState("new");
+	const stored = (held?.first ?? "").replace(/\s+/g, " ").trim();
+	const first = stored.length > 260 ? `${stored.slice(0, 140)} … ${stored.slice(-100)}` : stored;
+	return `ResumeReport pid=${process.pid} sid=${sessionId} via=${state.via} model=${state.model} thought=${state.thought} resumes=${resumeCalls} prompts=${held?.prompts ?? 0} first=${first}`;
+}
 
 function send(msg) {
 	process.stdout.write(`${JSON.stringify(msg)}\n`);
@@ -79,42 +203,44 @@ rl.on("line", (line) => {
 	}
 
 	if (method === "session/new") {
-		sessionSeq += 1;
-		const sessionId = `10000000-0000-4000-8000-${String(sessionSeq).padStart(12, "0")}`;
+		// Random like agy's own ids: a new process must never mint the id a previous process's store already holds.
+		const sessionId = randomUUID();
+		sessions.set(sessionId, sessionState("new"));
 		send({
 			jsonrpc: "2.0",
 			id,
 			result: {
 				sessionId,
-				configOptions: [
-					{
-						id: "model",
-						name: "Model",
-						category: "model",
-						currentValue: "gemini-4-neon",
-						options: [
-							{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
-							{ value: "claude-opus-5-5", name: "Claude Opus 5.5" },
-						],
-					},
-					{
-						id: "thought_level",
-						name: "Thinking",
-						category: "thought_level",
-						currentValue: "medium",
-						options: [
-							{ value: "low", name: "Low" },
-							{ value: "medium", name: "Medium" },
-							{ value: "high", name: "High" },
-						],
-					},
-				],
+				configOptions: configOptions(),
 			},
 		});
 		return;
 	}
 
-	if (method === "session/set_config_option" || method === "session/close") {
+	if (method === "session/resume") {
+		resumeCalls += 1;
+		const sessionId = params?.sessionId;
+		// Real agy answers a conversation it cannot read with "Failed to read session".
+		if (!conversationDbPath(sessionId)) {
+			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Failed to read session" } });
+			return;
+		}
+		sessions.set(sessionId, sessionState("resume"));
+		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+		return;
+	}
+
+	if (method === "session/set_config_option") {
+		const state = sessions.get(params?.sessionId);
+		if (state) {
+			if (params.configId === "model" && typeof params.value === "string") state.model = params.value;
+			if (params.configId === "thought_level" && typeof params.value === "string") state.thought = params.value;
+		}
+		send({ jsonrpc: "2.0", id, result: {} });
+		return;
+	}
+
+	if (method === "session/close") {
 		send({ jsonrpc: "2.0", id, result: {} });
 		return;
 	}
@@ -131,7 +257,16 @@ rl.on("line", (line) => {
 		const sid = params?.sessionId;
 		const text = extractPromptText(params);
 		const latest = extractLatestText(params);
+		// The conversation as it stood before this prompt, for the report scenario below.
+		const report = latest.includes("[SCENARIO:RESUME_REPORT]") ? resumeReport(sid, conversationSummary(sid)) : undefined;
+		appendInputStep(sid, text);
 		logPrompt(sid, text);
+
+		if (report) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: report } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+			return;
+		}
 
 		// One bounded replay part that spends most of the request's budget: the final turn must inherit the rest instead of
 		// getting a fresh timeout.

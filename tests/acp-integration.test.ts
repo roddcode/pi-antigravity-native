@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -899,6 +900,204 @@ test("ACP history: a rewritten prompt drops the pi session's resume record and l
 			assert.ok((await readRecords())["sess-record-kept"], "a healthy turn keeps the resume record");
 		},
 		{},
+		{ PI_AGY_RESUME: "1" },
+	);
+});
+
+/** A fake agy that keeps agy's own conversation store below the `--gemini-dir` the bridge stages, so a conversation
+ *  can be reopened by a later process with `session/resume`, and that logs every prompt inside the session work dir. */
+function fakeWithConversationStore(): Partial<RuntimeOptions> {
+	return {
+		pool: {
+			buildArgs: (staging: { geminiDir: string }) => [FAKE_ACP, "--gemini-dir", staging.geminiDir],
+			env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" },
+		},
+	};
+}
+
+/** Resume evidence needs agy's SQLite conversation store: on a Node without `node:sqlite` the bridge replays instead
+ *  (by design), so these tests say they were skipped rather than claiming a resume they could not observe. */
+function hasConversationStore(): boolean {
+	try {
+		execFileSync(process.execPath, ["-e", "require('node:sqlite')"], { stdio: "ignore" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Kill the OS process agy runs in (a real restart, not a pool reset) and wait until the pool forgot everything it held
+ *  there: the bug this guards against is reattaching a conversation the dead process left behind. */
+async function killAgyProcess(runtime: AgyRuntime, ms = 10_000): Promise<number> {
+	const pid = runtime.pool.status().pid;
+	assert.equal(typeof pid, "number", "a running agy process to kill");
+	process.kill(pid as number, "SIGKILL");
+	const deadline = Date.now() + ms;
+	for (;;) {
+		const status = runtime.pool.status();
+		if (!status.alive && status.idle + status.busy === 0) return pid as number;
+		if (Date.now() > deadline) throw new Error("the pool did not forget the killed agy process");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
+
+interface ResumeReport {
+	pid: number;
+	sid: string;
+	/** How this process opened the session the prompt arrived on: `new` or `resume`. */
+	via: string;
+	model: string;
+	thought: string;
+	/** `session/resume` calls this process handled. */
+	resumes: number;
+	/** Prompts the conversation held before this one. */
+	prompts: number;
+	first: string;
+}
+
+function resumeReport(text: string): ResumeReport | undefined {
+	const match = /ResumeReport pid=(\d+) sid=(\S+) via=(\S+) model=(\S+) thought=(\S+) resumes=(\d+) prompts=(\d+) first=(.*)/.exec(text);
+	if (!match) return undefined;
+	return {
+		pid: Number(match[1]),
+		sid: match[2] as string,
+		via: match[3] as string,
+		model: match[4] as string,
+		thought: match[5] as string,
+		resumes: Number(match[6]),
+		prompts: Number(match[7]),
+		first: match[8] as string,
+	};
+}
+
+/** The last prompt the fake received (its side-channel log inside the session work dir). */
+async function lastFakePrompt(home: string): Promise<string> {
+	const lines = (await readFile(path.join(home, "work", "prompts.log"), "utf8")).trim().split("\n").filter(Boolean);
+	return (JSON.parse(lines.at(-1) ?? "{}") as { text?: string }).text ?? "";
+}
+
+async function resumeRecordOf(home: string, piSessionId: string): Promise<{ acpSessionId?: string } | undefined> {
+	const file = path.join(home, "gemini.resume.json");
+	const parsed = JSON.parse(await readFile(file, "utf8").catch(() => '{"sessions":{}}')) as {
+		sessions?: Record<string, { acpSessionId?: string }>;
+	};
+	return parsed.sessions?.[piSessionId];
+}
+
+/** Claude has its own id and levels, so a resumed session running agy's default model or thinking level is visible. */
+const CLAUDE = STATIC_MODELS.find((candidate) => candidate.id === "claude-opus-5-5")!;
+
+test("ACP resume: a restarted agy reattaches the recorded conversation without replaying history", async (t) => {
+	if (!hasConversationStore()) return t.skip("node:sqlite is unavailable, so agy's conversation store cannot be read");
+	// Declared before the runtime exists: the pool logs while it is being built.
+	const logs: string[] = [];
+	await withRuntime(
+		async (runtime, home) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const options = { sessionId: "sess-resume-restart", reasoning: "high" as const };
+			const firstMsg: Message = { role: "user", content: "CODENAME=pomegranate; remember it", timestamp: Date.now() };
+
+			const events1 = await collectEvents(streamAgy(CLAUDE, ctx([firstMsg]), options));
+			const done1 = events1.find((event) => event.type === "done");
+			assert.ok(done1 && done1.type === "done");
+			assert.equal(done1.reason, "stop");
+			const sid = sessionOf(visibleText(done1.message));
+			assert.ok(sid, "the first turn named the ACP session that holds it");
+
+			// The restart depends on this record, and it must point at that conversation before the process dies.
+			await runtime.pool.flushRecords();
+			assert.equal((await resumeRecordOf(home, "sess-resume-restart"))?.acpSessionId, sid);
+
+			const killedPid = await killAgyProcess(runtime);
+
+			const secondMsg: Message = { role: "user", content: "[SCENARIO:RESUME_REPORT] and the second question", timestamp: Date.now() };
+			const events2 = await collectEvents(streamAgy(CLAUDE, ctx([firstMsg, done1.message, secondMsg]), options));
+			const done2 = events2.find((event) => event.type === "done");
+			assert.ok(done2 && done2.type === "done");
+			assert.equal(done2.reason, "stop");
+			const report = resumeReport(visibleText(done2.message));
+			assert.ok(report, "the continued turn reports how its session was opened");
+
+			assert.notEqual(report.pid, killedPid, "a new agy process served the continued turn");
+			assert.equal(runtime.pool.status().pid, report.pid, "the pool reports the process that answered");
+			assert.equal(report.sid, sid, "the agy conversation the killed process held was reattached");
+			assert.equal(report.via, "resume", "session/resume opened it instead of a new session");
+			assert.equal(report.resumes, 1, "exactly one session/resume reached agy");
+			assert.equal(report.prompts, 1, "the reattached conversation still holds the first turn");
+			assert.match(report.first, /CODENAME=pomegranate/);
+			assert.equal(report.model, CLAUDE.id, "the resumed session runs the requested model, not agy's default");
+			assert.equal(report.thought, "high", "the resumed session runs the requested thinking level");
+			assert.ok(
+				logs.some((line) => line.startsWith("resume: reattached agy conversation")),
+				"the pool reports a reattachment, not a replay that happens to look like one",
+			);
+
+			const sent = await lastFakePrompt(home);
+			assert.match(sent, /and the second question/);
+			assert.doesNotMatch(sent, /CODENAME=pomegranate/, "the reattached conversation receives only the new input");
+		},
+		{ ...fakeWithConversationStore(), log: (message: string) => logs.push(message) },
+		{ PI_AGY_RESUME: "1" },
+	);
+});
+
+test("ACP resume: a record whose conversation another client continued is replayed, never attached", async (t) => {
+	if (!hasConversationStore()) return t.skip("node:sqlite is unavailable, so agy's conversation store cannot be read");
+	// Declared before the runtime exists: the pool logs while it is being built.
+	const logs: string[] = [];
+	await withRuntime(
+		async (runtime, home) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const options = { sessionId: "sess-resume-stale", reasoning: "high" as const };
+			const firstMsg: Message = { role: "user", content: "CODENAME=pomegranate; remember it", timestamp: Date.now() };
+
+			const events1 = await collectEvents(streamAgy(CLAUDE, ctx([firstMsg]), options));
+			const done1 = events1.find((event) => event.type === "done");
+			assert.ok(done1 && done1.type === "done");
+			const staleSid = sessionOf(visibleText(done1.message));
+			assert.ok(staleSid);
+			await runtime.pool.flushRecords();
+			assert.equal((await resumeRecordOf(home, "sess-resume-stale"))?.acpSessionId, staleSid);
+
+			const killedPid = await killAgyProcess(runtime);
+
+			// Another client (a second pi window, a branch) prompted the recorded conversation after the record: reattaching
+			// it would answer for someone else's turns.
+			execFileSync(
+				process.execPath,
+				[FAKE_ACP, "--gemini-dir", path.join(home, "gemini"), "--external-prompt", "--session", staleSid, "--text", "another client continued this"],
+				{ stdio: "ignore" },
+			);
+
+			const secondMsg: Message = { role: "user", content: "[SCENARIO:RESUME_REPORT] after the stale record", timestamp: Date.now() };
+			const events2 = await collectEvents(streamAgy(CLAUDE, ctx([firstMsg, done1.message, secondMsg]), options));
+			const done2 = events2.find((event) => event.type === "done");
+			assert.ok(done2 && done2.type === "done");
+			const report = resumeReport(visibleText(done2.message));
+			assert.ok(report, "the continued turn reports how its session was opened");
+
+			assert.notEqual(report.pid, killedPid, "a new agy process served the continued turn");
+			assert.equal(report.via, "new", "the stale conversation is not attached: the turn runs in a fresh session");
+			assert.notEqual(report.sid, staleSid, "the conversation another client continued is left alone");
+			assert.equal(report.resumes, 0, "the stale record is refused before agy is asked to reopen it");
+			assert.equal(report.prompts, 0, "the fresh session starts with no history of its own");
+			assert.ok(
+				logs.some((line) => line.includes("resume: skipped (agy conversation was prompted by another client or branch)")),
+				"the conversation check is what refused the record, not an unrelated mismatch",
+			);
+
+			const sent = await lastFakePrompt(home);
+			assert.match(sent, /CODENAME=pomegranate/, "pi's transcript is replayed in full instead");
+			assert.match(sent, /after the stale record/);
+
+			await runtime.pool.flushRecords();
+			assert.equal(
+				(await resumeRecordOf(home, "sess-resume-stale"))?.acpSessionId,
+				report.sid,
+				"the stale record is replaced by the conversation that now holds the transcript",
+			);
+		},
+		{ ...fakeWithConversationStore(), log: (message: string) => logs.push(message) },
 		{ PI_AGY_RESUME: "1" },
 	);
 });
