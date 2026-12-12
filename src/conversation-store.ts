@@ -199,7 +199,6 @@ function getSqliteWorker(): Worker | undefined {
 	if (sqliteWorker) return sqliteWorker;
 	try {
 		const worker = new Worker(SQLITE_WORKER_SOURCE, { eval: true });
-		worker.unref();
 		worker.on("message", (reply: { id?: number; value?: unknown }) => {
 			if (typeof reply?.id !== "number") return;
 			const entry = pendingSqliteQueries.get(reply.id);
@@ -207,10 +206,15 @@ function getSqliteWorker(): Worker | undefined {
 			pendingSqliteQueries.delete(reply.id);
 			clearTimeout(entry.timer);
 			entry.resolve(reply.value);
+			// Nothing outstanding: let the host exit instead of holding the loop for an idle worker.
+			if (pendingSqliteQueries.size === 0) worker.unref();
 			scheduleSqliteIdleShutdown();
 		});
 		worker.on("error", () => dropSqliteWorker(worker));
 		worker.on("exit", () => dropSqliteWorker(worker));
+		// Unref AFTER the listeners: attaching a `message` listener references the worker's port, so an unref taken before
+		// it does not hold. This is what keeps a finished read from delaying the host's exit until the idle shutdown.
+		worker.unref();
 		sqliteWorker = worker;
 		return worker;
 	} catch {
@@ -266,6 +270,8 @@ async function runSqliteInProcess<T>(request: SqliteQueryRequest): Promise<T | u
 function runSqliteQuery<T>(request: SqliteQueryRequest): Promise<T | undefined> {
 	const worker = getSqliteWorker();
 	if (!worker) return runSqliteInProcess<T>(request);
+	// The query is outstanding: hold the loop until it settles, then release it in the reply handler.
+	worker.ref();
 	clearSqliteIdleTimer();
 	const id = ++sqliteQuerySeq;
 	return new Promise<T | undefined>((resolve) => {
@@ -277,6 +283,8 @@ function runSqliteQuery<T>(request: SqliteQueryRequest): Promise<T | undefined> 
 			if (stuck === worker) {
 				dropSqliteWorker(worker);
 				void worker.terminate().catch(() => undefined);
+			} else if (pendingSqliteQueries.size === 0) {
+				worker.unref();
 			}
 		}, request.busyTimeoutMs + 2_000);
 		timer.unref();
