@@ -663,7 +663,7 @@ async function run(
 		// ~4 characters per token: the new input this continued session sent is not part of the held prefix.
 		const cacheMiss = lease.reused && isBackendCacheMiss(turn.result?.usage, Math.ceil(promptChars / 4));
 		runtime.trace(
-			`turn: model=${model.id} reused=${lease.reused} agy=${turn.result?.stopReason ?? "none"} in=${output.usage.input} cacheRead=${output.usage.cacheRead} out=${output.usage.output} replayParts=${replayUsages.length} promptChars=${promptChars}${translator.nativeCalls.length ? ` native=${translator.nativeCalls.join(",")}` : ""}${cacheMiss ? " CACHE-MISS (continued session, backend served the held prefix uncached)" : ""}`,
+			`turn: model=${model.id} reused=${lease.reused}${lease.forked ? " forked=true" : ""} agy=${turn.result?.stopReason ?? "none"} in=${output.usage.input} cacheRead=${output.usage.cacheRead} out=${output.usage.output} replayParts=${replayUsages.length} promptChars=${promptChars}${translator.nativeCalls.length ? ` native=${translator.nativeCalls.join(",")}` : ""}${cacheMiss ? " CACHE-MISS (continued session, backend served the held prefix uncached)" : ""}`,
 		);
 
 		if (turn.hookError !== undefined) {

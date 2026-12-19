@@ -189,7 +189,11 @@ rl.on("line", (line) => {
 				agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
 				agentCapabilities: {
 					promptCapabilities: { embeddedContext: true, image: true },
-					sessionCapabilities: { close: {}, resume: {} },
+					sessionCapabilities: {
+						close: {},
+						resume: {},
+						...(process.env.FAKE_ACP_NO_FORK === "1" ? {} : { fork: {} }),
+					},
 				},
 				authMethods: [{ id: "gemini-api-key", name: "Gemini API key" }],
 			},
@@ -260,6 +264,30 @@ rl.on("line", (line) => {
 			return;
 		}
 		sessions.set(sessionId, sessionState("resume"));
+		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+		return;
+	}
+
+	if (method === "session/fork") {
+		if (process.env.FAKE_ACP_FORK_FAIL === "1") {
+			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "session/fork unavailable" } });
+			return;
+		}
+		const sourceId = params?.sessionId;
+		if (typeof sourceId !== "string" || !sessions.has(sourceId)) {
+			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Failed to read session" } });
+			return;
+		}
+		const sessionId = randomUUID();
+		sessions.set(sessionId, sessionState("fork"));
+		const forkLog = process.env.FAKE_ACP_FORK_LOG;
+		if (forkLog) {
+			try {
+				appendFileSync(forkLog, `${JSON.stringify({ sourceId, sessionId })}\n`);
+			} catch {
+				// A test aid: a bad path must not change what this fake answers on the protocol.
+			}
+		}
 		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
 		return;
 	}

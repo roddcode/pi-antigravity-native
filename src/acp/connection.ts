@@ -262,6 +262,16 @@ export class AcpProcess {
 		return { ...(result ?? {}), sessionId: params.sessionId };
 	}
 
+	/** Copy an existing conversation into a new active session (agy 1.6.1 `sessionCapabilities.fork`). Without a cursorId
+	 *  the server copies its latest position; the source session stays unchanged. */
+	async forkSession(params: { sessionId: string; cwd: string; systemPromptAppend?: string }): Promise<AcpNewSessionResult> {
+		const body: Record<string, unknown> = { sessionId: params.sessionId, cwd: params.cwd, mcpServers: [] };
+		if (params.systemPromptAppend) body._meta = { antigravity: { systemPrompt: { append: params.systemPromptAppend } } };
+		const result = (await this.#rpc.request("session/fork", body)) as AcpNewSessionResult | undefined;
+		if (!result || typeof result.sessionId !== "string") throw new Error("agy acp: session/fork returned no sessionId");
+		return result;
+	}
+
 	/** Create a session. `systemPromptAppend` rides `_meta.antigravity.systemPrompt.append` (verified on agy 1.5.3 and 1.5.8).
 	 *  (0.4.6 also sent `disableBuiltInTools`; no measurable effect on 1.5.19/1.5.20, dropped in 0.5.0.) */
 	async newSession(params: { cwd: string; systemPromptAppend?: string }): Promise<AcpNewSessionResult> {

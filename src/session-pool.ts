@@ -56,6 +56,8 @@ export interface Lease {
 	readonly acpSessionId: string;
 	/** True when the agy session already holds the conversation prefix: send only the latest input. */
 	readonly reused: boolean;
+	/** True when a new session was copied from an idle session's prefix with `session/fork`. */
+	readonly forked?: boolean;
 	/** agy's data dir for this session (its conversation store lives below it); undefined before staging. */
 	readonly geminiDir?: string;
 	/** agy's session cwd (the bridge's private work dir). */
@@ -113,7 +115,8 @@ export interface PoolOptions {
 	log?: (message: string) => void;
 	onHealth?: (event: HealthEvent) => void;
 	/** Negotiated optional features, read when a session opens (after the handshake). Absent = assume supported. */
-	features?: () => Pick<AgyFeatures, "systemPromptAppend" | "sessionClose"> & Partial<Pick<AgyFeatures, "sessionResume">>;
+	features?: () => Pick<AgyFeatures, "systemPromptAppend" | "sessionClose"> &
+		Partial<Pick<AgyFeatures, "sessionResume" | "sessionFork">>;
 }
 
 interface Entry {
@@ -644,6 +647,11 @@ export class SessionPool {
 			resumed.leasedAtSeq = seq;
 			return this.#lease(resumed, true);
 		}
+		const forked = await this.#tryFork(proc, request);
+		if (forked) {
+			forked.leasedAtSeq = seq;
+			return this.#lease(forked, true, true);
+		}
 		const entry = await this.#openFresh(proc, request);
 		entry.leasedAtSeq = seq;
 		return this.#lease(entry, false);
@@ -866,6 +874,59 @@ export class SessionPool {
 		return best;
 	}
 
+	// ---- fork reuse across pi sessions -------------------------------------------------------------------------
+
+	/** Copy an idle session whose chain is the exact prefix of a different Pi session into a new agy session, so a Pi
+	 *  fork does not have to replay its whole history. Only when agy advertises `session/fork`; a failed fork falls back
+	 *  to a fresh session. The source entry stays idle and untouched. */
+	async #tryFork(proc: AcpProcess, request: SessionRequest): Promise<Entry | undefined> {
+		const log = this.#options.log;
+		if (this.#options.features?.().sessionFork !== true) return undefined;
+		if (!request.piSessionId || request.latestCount <= 0) return undefined;
+		let source: Entry | undefined;
+		for (const entry of this.#entries) {
+			if (entry.process !== proc || !entry.piSessionId || entry.piSessionId === request.piSessionId) continue;
+			if (entry.busy || entry.stale || entry.waitingForTool) continue;
+			if (entry.chain.length <= 1) continue;
+			if (request.chain.length - entry.chain.length !== request.latestCount) continue;
+			if (!isLinearContinuation(entry.chain, request.chain)) continue;
+			if (!source || entry.chain.length > source.chain.length) source = entry;
+		}
+		if (!source) return undefined;
+		const workDir = this.#staging?.workDir ?? this.#config.home;
+		let created: AcpNewSessionResult;
+		try {
+			created = await this.#verifiedOpen(proc, () => proc.forkSession({ sessionId: source.acpSessionId, cwd: workDir }));
+		} catch (error) {
+			log?.(`acquire: session/fork failed (${describeError(error)}); replaying history`);
+			return undefined;
+		}
+		const acpSessionId = created.sessionId as string;
+		try {
+			await proc.setConfigOption(acpSessionId, "model", request.modelId);
+			if (request.thoughtLevel) await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
+		} catch (error) {
+			if (this.#canClose()) void this.#track(proc.closeSession(acpSessionId));
+			throw error;
+		}
+		const entry: Entry = {
+			process: proc,
+			acpSessionId,
+			piSessionId: request.piSessionId,
+			chain: [],
+			busy: true,
+			stale: false,
+			waitingForTool: false,
+			leasedAtSeq: 0,
+			systemInline: false,
+			lastUsed: Date.now(),
+			timer: undefined,
+		};
+		this.#entries.add(entry);
+		log?.(`acquire: forked pooled session (${source.chain.length - 1} messages already held)`);
+		return entry;
+	}
+
 	async #openFresh(proc: AcpProcess, request: SessionRequest): Promise<Entry> {
 		const workDir = this.#staging?.workDir ?? this.#config.home;
 		// The system text always travels in the first prompt: agy's append hook (`_meta.antigravity.systemPrompt.append`)
@@ -897,13 +958,14 @@ export class SessionPool {
 		return entry;
 	}
 
-	#lease(entry: Entry, reused: boolean): Lease {
+	#lease(entry: Entry, reused: boolean, forked = false): Lease {
 		entry.generation = (entry.generation ?? 0) + 1;
 		let finished = false;
 		return {
 			process: entry.process,
 			acpSessionId: entry.acpSessionId,
 			reused,
+			...(forked ? { forked: true } : {}),
 			geminiDir: this.#staging?.geminiDir,
 			workDir: this.#staging?.workDir,
 			systemInline: !reused && entry.systemInline,
