@@ -8,7 +8,13 @@
 //   write_file   {"Path": "<absolute>", "Content": "..."}
 //   edit_file    {"Path": "<absolute>", "Target": "old", "Replacement": "new"}
 //   run_command  {"CommandLine": "...", "WaitMsBeforeAsync": 5000, "toolSummary": "..."}
-// Pure: no I/O. A native tool with no pi counterpart (search_web, invoke_subagent, manage_task, swarm, ...) maps to
+// Additional built-in schema fields handled (from agy 1.5.22+ changelog / tool declarations):
+//   write_file   "Append": true  (declined: pi's write tool overwrites)
+//   edit_file    "Edits": [{"Target": "old", "Replacement": "new"}]
+//   invoke_subagent {"Prompt": "...", "Role": "...", "TypeName": "second_opinion" | "self"}  (agy trajectories, 2026-12-17)
+// invoke_subagent asks agy for no permission, so without a mapping agy runs it against its own subagent registry, which
+// is empty in the bridge's private config root: pi's agents (pi-subagents) are reachable only through pi's Agent tool.
+// Pure: no I/O. A native tool with no pi counterpart (search_web, define_subagent, manage_task, swarm, ...) maps to
 // nothing; agy runs only those that need no permission, and the bridge's prompt tells the model not to use them.
 
 export interface NativeMapping {
@@ -17,7 +23,46 @@ export interface NativeMapping {
 	arguments: Record<string, unknown>;
 }
 
+interface EditHunk {
+	oldText: string;
+	newText: string;
+}
+
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** pi-subagents' main-model twin: what agy's `TypeName: "self"` (a copy of the calling agent) means in pi. */
+const SELF_AGENT_TYPE = "general-purpose";
+const MAX_AGENT_DESCRIPTION = 60;
+
+/** agy `invoke_subagent` -> pi `Agent`. Foreground (`run_in_background: false`): agy's call is synchronous and the model
+ *  expects the agent's answer as the tool result; an agent file's own run_in_background pin still wins inside pi. */
+function agentCall(input: Record<string, unknown>, piTools: ReadonlySet<string>): NativeMapping | undefined {
+	if (!piTools.has("Agent")) return undefined;
+	const prompt = str(pick(input, "Prompt"))?.trim();
+	if (!prompt) return undefined;
+	const typeName = str(pick(input, "TypeName", "subagent_type"))?.trim() ?? "";
+	const subagentType = typeName === "" || typeName.toLowerCase() === "self" ? SELF_AGENT_TYPE : typeName;
+	const role = str(pick(input, "Role", "description"))?.trim();
+	// By code point, so an emoji or other astral character is never cut in half.
+	const description = Array.from(role || prompt.split(/\s+/).slice(0, 5).join(" ")).slice(0, MAX_AGENT_DESCRIPTION).join("");
+	return { name: "Agent", arguments: { subagent_type: subagentType, prompt, description, run_in_background: false } };
+}
+
+/** Fail-closed truthiness for flags like `Append` where a false negative would cause data loss. */
+function isTruthyFlag(value: unknown): boolean {
+	if (value === undefined || value === null || value === false || value === 0) return false;
+	if (typeof value === "string") {
+		const normalized = value.trim().toLowerCase();
+		return normalized !== "" && normalized !== "false" && normalized !== "0" && normalized !== "no";
+	}
+	return true;
+}
+
+function editHunk(rec: Record<string, unknown>): EditHunk | undefined {
+	const oldText = str(pick(rec, "Target", "TargetContent", "OldText", "old_string"));
+	const newText = str(pick(rec, "Replacement", "ReplacementContent", "NewText", "new_string"));
+	return oldText !== undefined && newText !== undefined ? { oldText, newText } : undefined;
+}
 /** agy's own keys are PascalCase; accept camel/snake/lower too, case-insensitively. */
 function pick(input: Record<string, unknown>, ...keys: string[]): unknown {
 	const wanted = new Set(keys.map((key) => key.toLowerCase().replace(/_/g, "")));
@@ -31,14 +76,25 @@ function shellTool(piTools: ReadonlySet<string>): string | undefined {
 	return undefined;
 }
 
+function normPath(p: string): string {
+	const unified = p.replace(/\\/g, "/").replace(/\/+$/, "");
+	return process.platform === "win32" ? unified.toLowerCase() : unified;
+}
+
 /**
  * Map a native agy tool call to a pi tool call, or return undefined when pi has no counterpart (or the counterpart is
  * not in this session's tool set, or the arguments are unusable). A native name that is itself a pi tool name passes
  * through unchanged with its arguments (the 0.4.6 behaviour).
  */
-export function mapNativeCall(nativeName: string, rawInput: unknown, piTools: ReadonlySet<string>, workDir?: string): NativeMapping | undefined {
+export function mapNativeCall(
+	nativeName: string,
+	rawInput: unknown,
+	piTools: ReadonlySet<string>,
+	workDir?: string,
+	piCwd: string = process.cwd(),
+): NativeMapping | undefined {
 	const input = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput) ? (rawInput as Record<string, unknown>) : {};
-	const mapped = mapRaw(nativeName, input, piTools);
+	const mapped = mapRaw(nativeName, input, piTools, workDir, piCwd);
 	return mapped && workDir ? rebase(mapped, workDir) : mapped;
 }
 
@@ -48,18 +104,20 @@ export function mapNativeCall(nativeName: string, rawInput: unknown, piTools: Re
 function rebase(mapped: NativeMapping, workDir: string): NativeMapping {
 	const value = mapped.arguments.path;
 	if (typeof value !== "string") return mapped;
-	const norm = (p: string): string => {
-		const unified = p.replace(/\\/g, "/").replace(/\/+$/, "");
-		return process.platform === "win32" ? unified.toLowerCase() : unified;
-	};
-	const root = norm(workDir);
-	const target = norm(value);
+	const root = normPath(workDir);
+	const target = normPath(value);
 	if (target !== root && !target.startsWith(`${root}/`)) return mapped;
 	const relative = value.replace(/\\/g, "/").slice(root.length).replace(/^\/+/, "") || ".";
 	return { ...mapped, arguments: { ...mapped.arguments, path: relative } };
 }
 
-function mapRaw(nativeName: string, input: Record<string, unknown>, piTools: ReadonlySet<string>): NativeMapping | undefined {
+function mapRaw(
+	nativeName: string,
+	input: Record<string, unknown>,
+	piTools: ReadonlySet<string>,
+	workDir?: string,
+	piCwd?: string,
+): NativeMapping | undefined {
 	if (piTools.has(nativeName)) return { name: nativeName, arguments: input };
 	switch (nativeName) {
 		case "read_file":
@@ -69,12 +127,22 @@ function mapRaw(nativeName: string, input: Record<string, unknown>, piTools: Rea
 			const args: Record<string, unknown> = { path };
 			const start = pick(input, "StartLine", "Offset");
 			const end = pick(input, "EndLine");
+			const limit = pick(input, "Limit");
 			if (typeof start === "number" && start > 0) args.offset = start;
-			if (typeof start === "number" && typeof end === "number" && end >= start) args.limit = end - start + 1;
+			if (typeof limit === "number" && limit > 0) {
+				args.limit = limit;
+			} else if (typeof start === "number" && typeof end === "number" && end >= start) {
+				args.limit = end - start + 1;
+			} else if (start === undefined && typeof end === "number" && end > 0) {
+				args.offset = 1;
+				args.limit = end;
+			}
 			return { name: "read", arguments: args };
 		}
 		case "write_file":
 		case "write_to_file": {
+			// pi's write tool overwrites; never turn an append request into a destructive overwrite.
+			if (isTruthyFlag(pick(input, "Append"))) return undefined;
 			const path = str(pick(input, "Path", "TargetFile", "FilePath", "file_path"));
 			const content = str(pick(input, "Content", "CodeContent", "Text"));
 			if (!path || content === undefined || !piTools.has("write")) return undefined;
@@ -82,16 +150,40 @@ function mapRaw(nativeName: string, input: Record<string, unknown>, piTools: Rea
 		}
 		case "edit_file":
 		case "replace_file_content": {
+			// pi's edit tool requires unique matches; never silently drop a multi-occurrence edit flag.
+			if (isTruthyFlag(pick(input, "AllowMultiple", "ReplaceAll"))) return undefined;
 			const path = str(pick(input, "Path", "TargetFile", "FilePath", "file_path"));
-			const oldText = str(pick(input, "Target", "TargetContent", "OldText", "old_string"));
-			const newText = str(pick(input, "Replacement", "ReplacementContent", "NewText", "new_string"));
-			if (!path || oldText === undefined || newText === undefined || !piTools.has("edit")) return undefined;
-			return { name: "edit", arguments: { path, edits: [{ oldText, newText }] } };
+			if (!path || !piTools.has("edit")) return undefined;
+			const rawEdits = pick(input, "Edits");
+			if (Array.isArray(rawEdits) && rawEdits.length > 0) {
+				// Non-empty Edits takes precedence over top-level Target/Replacement (matches edit_file schema).
+				const edits: EditHunk[] = [];
+				for (const item of rawEdits) {
+					if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
+					const hunk = editHunk(item as Record<string, unknown>);
+					if (!hunk) return undefined;
+					edits.push(hunk);
+				}
+				return { name: "edit", arguments: { path, edits } };
+			}
+			if (rawEdits !== undefined && rawEdits !== null && !Array.isArray(rawEdits)) return undefined;
+			const single = editHunk(input);
+			if (!single) return undefined;
+			return { name: "edit", arguments: { path, edits: [single] } };
 		}
 		case "run_command": {
 			const command = str(pick(input, "CommandLine", "Command"));
 			const shell = shellTool(piTools);
 			if (!command || !shell) return undefined;
+			// Allow empty, ".", agy's private workDir, or pi's own cwd (advertised in pi's system prompt);
+			// fail closed on any other Cwd so we never silently execute a command in the wrong directory.
+			const cwd = str(pick(input, "Cwd", "WorkingDirectory"))?.trim();
+			if (cwd && cwd !== "." && cwd !== "./") {
+				const normalized = normPath(cwd);
+				const matchesWork = Boolean(workDir) && normalized === normPath(workDir as string);
+				const matchesPiCwd = Boolean(piCwd) && normalized === normPath(piCwd as string);
+				if (!matchesWork && !matchesPiCwd) return undefined;
+			}
 			return { name: shell, arguments: { command } };
 		}
 		case "list_dir": {
@@ -111,6 +203,8 @@ function mapRaw(nativeName: string, input: Record<string, unknown>, piTools: Rea
 			const path = str(pick(input, "SearchDirectory", "Path"));
 			return { name: "find", arguments: path ? { pattern, path } : { pattern } };
 		}
+		case "invoke_subagent":
+			return agentCall(input, piTools);
 		default:
 			return undefined;
 	}
@@ -118,4 +212,4 @@ function mapRaw(nativeName: string, input: Record<string, unknown>, piTools: Rea
 
 /** One line for the tool protocol: why agy's own tools must not be used here (the default agent still lists them). */
 export const NATIVE_TOOLS_NOTE =
-	"- Your built-in functions (read_file, write_file, edit_file, run_command, search_web, invoke_subagent, define_subagent, manage_subagents, manage_task, schedule, run_workflow, swarm, send_message, update_steps, ask_question) are disabled in this session: never call them. Use only the pi tools listed below, through the protocol.";
+	"- Your built-in functions (read_file, write_file, edit_file, run_command, search_web, invoke_subagent, define_subagent, manage_subagents, manage_task, schedule, run_workflow, swarm, send_message, update_steps, ask_question) are disabled in this session: never call them. Use only the pi tools listed below, through the protocol.\n- To delegate work to a subagent, call pi's Agent tool when it is listed below: pi's agent types exist only there, and invoke_subagent cannot find them.";

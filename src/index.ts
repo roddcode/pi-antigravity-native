@@ -89,6 +89,11 @@ function resolveAccountForModel(
 }
 
 export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void> {
+	// Subagent child sessions share the parent's process-wide ModelRuntime and already inherit its `agy*` providers.
+	// Registering again in a child would overwrite the parent's provider with a child-owned runtime whose shutdown
+	// then resets and kills the parent's active `agy acp` process mid-turn.
+	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+
 	// Nothing is started here: each account's `agy acp` process is created on first use, so loading this extension
 	// costs no processes. Register default provider, command and handlers synchronously, then await disk load so
 	// extra accounts (`agy-<alias>`) and default API-key mode are ready before pi flushes providers or lists models.

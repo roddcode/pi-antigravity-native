@@ -39,6 +39,9 @@ export interface AgyConfig {
 	/** Delete this package's own agy conversations (and their brain/annotation files) and stale account logs older than
 	 *  this, except conversations a resume record still points to. agy stopped pruning on its own in 1.5.15. 0 keeps all. */
 	keepMs: number;
+	/** A visible answer right after a tool result that made no tool call yet hid at least this many reasoning/output
+	 *  tokens is a phantom completion (it reports work no tool did); the bridge nudges it once. 0 disables. */
+	phantomTokens: number;
 	/** The agy config root whose user preferences (AI credits) the default account follows: `~/.gemini`, the one the
 	 *  agy CLI itself uses. PI_AGY_FOLLOW_DIR overrides it; "off" disables following. */
 	followDir: string | null;
@@ -61,6 +64,8 @@ export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
 	controlTimeoutMs: 60_000,
 	resume: true,
 	backendRetries: 3,
+	// Recorded 2026-12-11..17: phantom completions hid 54k-217k reasoning tokens; real post-tool answers hide <5.4k at p90.
+	phantomTokens: 32_000,
 	keepMs: 7 * 24 * 60 * 60_000,
 	followDir: path.join(os.homedir(), ".gemini"),
 });
@@ -81,6 +86,7 @@ export const CONFIG_ENV_NAMES = [
 	"PI_AGY_CONTROL_TIMEOUT_SEC",
 	"PI_AGY_RESUME",
 	"PI_AGY_BACKEND_RETRIES",
+	"PI_AGY_PHANTOM_TOKENS",
 	"PI_AGY_KEEP_DAYS",
 	"PI_AGY_FOLLOW_DIR",
 ] as const;
@@ -119,6 +125,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		controlTimeoutMs: positiveInt(env.PI_AGY_CONTROL_TIMEOUT_SEC, DEFAULT_CONFIG.controlTimeoutMs, 1000),
 		resume: !/^(0|false|off|no)$/i.test(env.PI_AGY_RESUME?.trim() ?? ""),
 		backendRetries: positiveInt(env.PI_AGY_BACKEND_RETRIES, DEFAULT_CONFIG.backendRetries),
+		phantomTokens: positiveInt(env.PI_AGY_PHANTOM_TOKENS, DEFAULT_CONFIG.phantomTokens),
 		// At least one day when enabled: shorter would race sessions still pooled (tool TTL 30 min) on POSIX.
 		keepMs: keepWindow(env.PI_AGY_KEEP_DAYS),
 		// Under node:test (NODE_TEST_CONTEXT) nothing is read from the user's real ~/.gemini unless a test asks for it.

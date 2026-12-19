@@ -54,6 +54,10 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
 	/\b(sk-[A-Za-z0-9_-]{8,})/g,
 	/\b(AIza[0-9A-Za-z_-]{20,})/g,
 	/\b(ya29\.[0-9A-Za-z_-]{10,})/g,
+	/\b(1\/\/?[A-Za-z0-9_-]{20,})/g,
+	/\b(4\/0A[A-Za-z0-9_-]{10,})/g,
+	/\b(GOCSPX-[A-Za-z0-9_-]{10,})/g,
+	/\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g,
 	/\b(gh[pousr]_[A-Za-z0-9]{16,})/g,
 	/\b(Bearer\s+[A-Za-z0-9._-]{10,})/gi,
 	/\b((?:api[_-]?key|token|secret|password)\s*[=:]\s*)([^\s,;)"]{6,})/gi,
@@ -62,8 +66,14 @@ const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
 /** Replace credential-looking values while keeping the surrounding sentence readable. */
 export function redactSecrets(text: string): string {
 	if (!text) return text;
-	let out = text;
-	for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, (_match, prefix: string, value?: string) => (value === undefined ? "<redacted>" : `${prefix}<redacted>`));
+	let out = text.replace(/\b(https?:\/\/)[^/?#\s]*@/gi, "$1[redacted]@");
+	out = out.replace(/([?&](?:access_token|refresh_token|id_token|token|key|api_key|apikey|client_secret|password|secret)=)[^&#\s]+/gi, "$1<redacted>");
+	for (const pattern of SECRET_PATTERNS) {
+		out = out.replace(pattern, (...args: unknown[]) => {
+			const groups = args.slice(1, -2) as Array<string | undefined>;
+			return groups.length >= 2 ? `${groups[0] ?? ""}<redacted>` : "<redacted>";
+		});
+	}
 	return out;
 }
 

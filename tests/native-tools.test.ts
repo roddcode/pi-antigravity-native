@@ -35,3 +35,54 @@ test("mapNativeCall: returns undefined when target Pi tool is not active", () =>
 	const mapped = mapNativeCall("run_command", { CommandLine: "rm -rf /" }, new Set(["read"]));
 	assert.equal(mapped, undefined);
 });
+
+test("mapNativeCall: invoke_subagent maps to Pi Agent in the foreground with a bounded description", () => {
+	const tools = new Set([...PI_TOOLS, "Agent"]);
+	const mapped = mapNativeCall("invoke_subagent", { Prompt: "Review this patch", Role: "reviewer", TypeName: "self" }, tools);
+	assert.deepEqual(mapped, {
+		name: "Agent",
+		arguments: {
+			subagent_type: "general-purpose",
+			prompt: "Review this patch",
+			description: "reviewer",
+			run_in_background: false,
+		},
+	});
+	const custom = mapNativeCall("invoke_subagent", { Prompt: "Do it", TypeName: "second_opinion" }, tools);
+	assert.equal(custom?.arguments.subagent_type, "second_opinion");
+	assert.equal(custom?.arguments.description, "Do it");
+	assert.equal(mapNativeCall("invoke_subagent", { Prompt: "Do it" }, PI_TOOLS), undefined, "needs the Agent tool");
+});
+
+test("mapNativeCall: maps multi-hunk Edits and refuses lossy write/edit variants", () => {
+	const multi = mapNativeCall(
+		"edit_file",
+		{
+			Path: "src/a.ts",
+			Edits: [
+				{ Target: "old1", Replacement: "new1" },
+				{ Target: "old2", Replacement: "new2" },
+			],
+		},
+		PI_TOOLS,
+	);
+	assert.deepEqual(multi?.arguments, {
+		path: "src/a.ts",
+		edits: [
+			{ oldText: "old1", newText: "new1" },
+			{ oldText: "old2", newText: "new2" },
+		],
+	});
+	assert.equal(mapNativeCall("write_file", { Path: "a.txt", Content: "more", Append: true }, PI_TOOLS), undefined);
+	assert.equal(mapNativeCall("write_file", { Path: "a.txt", Content: "more", Append: "false" }, PI_TOOLS)?.name, "write");
+	assert.equal(mapNativeCall("edit_file", { Path: "a.ts", Target: "x", Replacement: "y", AllowMultiple: true }, PI_TOOLS), undefined);
+});
+
+test("mapNativeCall: read_file honours Limit and end-only EndLine", () => {
+	const limited = mapNativeCall("read_file", { Path: "a.ts", StartLine: 10, EndLine: 40, Limit: 5 }, PI_TOOLS);
+	assert.equal(limited?.arguments.offset, 10);
+	assert.equal(limited?.arguments.limit, 5);
+	const endOnly = mapNativeCall("read_file", { Path: "a.ts", EndLine: 12 }, PI_TOOLS);
+	assert.equal(endOnly?.arguments.offset, 1);
+	assert.equal(endOnly?.arguments.limit, 12);
+});

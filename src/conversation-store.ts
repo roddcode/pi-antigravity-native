@@ -35,17 +35,27 @@ export interface BackendAttempt {
 
 /** The text run ends at the next protobuf control byte (a field tag/length is a byte below 0x20 or a mangled one). */
 const ATTEMPT_TEXT = /API error \(attempt (\d+)\):\s*([^\x00-\x1f\x7f\uFFFD]{1,600})/;
+/** agy 1.5.25 can finish immediately with a terminal type-17 payload instead of retrying. Its status is a plain UTF-8
+ *  run in the protobuf, with no `API error (attempt N)` wrapper (recorded: Claude AI credits exhausted). */
+const TERMINAL_STATUS_TEXT =
+	/((?:RESOURCE_EXHAUSTED|UNAVAILABLE|UNAUTHENTICATED|PERMISSION_DENIED|INVALID_ARGUMENT|NOT_FOUND|DEADLINE_EXCEEDED|INTERNAL|UNKNOWN)(?: \(code \d+\))?: [^\x00-\x1f\x7f\uFFFD]{1,600})/;
+const TERMINAL_CREDITS_TEXT = "Your AI credits balance is too low to continue.";
 
-/** Pull agy's retry text out of a step payload (a protobuf blob: the text is a plain UTF-8 run inside it). */
+/** Pull agy's retry or terminal backend error out of a step payload (a protobuf blob with plain UTF-8 runs inside). */
 export function parseAttemptPayload(payload: unknown): { attempt: number; detail: string } | undefined {
 	const text =
 		typeof payload === "string" ? payload : payload instanceof Uint8Array ? Buffer.from(payload).toString("utf8") : undefined;
 	if (!text) return undefined;
 	const match = ATTEMPT_TEXT.exec(text);
-	if (!match) return undefined;
-	// "..., Status: UNAVAILABLE, Details: []" may run straight into the next field's printable bytes; cut there.
-	const detail = (match[2] as string).replace(/(Details: \[[^\]]*\]).*$/s, "$1").trim();
-	return { attempt: Number(match[1]), detail };
+	if (match) {
+		// "..., Status: UNAVAILABLE, Details: []" may run straight into the next field's printable bytes; cut there.
+		const detail = (match[2] as string).replace(/(Details: \[[^\]]*\]).*$/s, "$1").trim();
+		return { attempt: Number(match[1]), detail };
+	}
+	const terminal = TERMINAL_STATUS_TEXT.exec(text);
+	if (!terminal) return undefined;
+	const credits = text.includes(TERMINAL_CREDITS_TEXT) ? `${TERMINAL_CREDITS_TEXT} ` : "";
+	return { attempt: 1, detail: `${credits}${terminal[1].trim()}` };
 }
 
 /** Step count of a conversation (the index the next step will get), or undefined when it cannot be read. */
@@ -54,17 +64,26 @@ export async function stepCount(geminiDir: string, sessionId: string): Promise<n
 }
 
 /** agy's failed backend attempts in this conversation from step `fromStep` on, oldest first. Read-only. */
-export async function readBackendAttempts(geminiDir: string, sessionId: string, fromStep: number): Promise<BackendAttempt[] | undefined> {
+async function readErrorRows(
+	geminiDir: string,
+	sessionId: string,
+	fromStep: number,
+	busyTimeoutMs = ATTEMPTS_BUSY_TIMEOUT_MS,
+): Promise<Array<{ idx: unknown; payload: unknown }> | undefined> {
 	if (!SESSION_ID.test(sessionId)) return undefined;
 	const file = conversationDbPath(geminiDir, sessionId);
 	if (!(await fileExists(file))) return undefined;
-	const rows = await runSqliteQuery<Array<{ idx: unknown; payload: unknown }>>({
+	return runSqliteQuery<Array<{ idx: unknown; payload: unknown }>>({
 		op: "attempts",
 		file,
 		fromStep,
 		stepType: ERROR_STEP_TYPE,
-		busyTimeoutMs: ATTEMPTS_BUSY_TIMEOUT_MS,
+		busyTimeoutMs,
 	});
+}
+
+export async function readBackendAttempts(geminiDir: string, sessionId: string, fromStep: number): Promise<BackendAttempt[] | undefined> {
+	const rows = await readErrorRows(geminiDir, sessionId, fromStep);
 	if (!rows) return undefined;
 	const out: BackendAttempt[] = [];
 	for (const row of rows) {
@@ -72,6 +91,38 @@ export async function readBackendAttempts(geminiDir: string, sessionId: string, 
 		if (parsed) out.push({ idx: Number(row.idx), ...parsed });
 	}
 	return out;
+}
+
+/** What one ERROR_MESSAGE step says. agy stores empty-reply discards and executor give-up as type-17 steps too. */
+export type ErrorStepKind = "backend" | "emptyOutput" | "executor" | "other";
+
+export interface ErrorStep {
+	idx: number;
+	kind: ErrorStepKind;
+	/** Short, printable excerpt for traces (never used in error text as is). */
+	detail: string;
+}
+
+const EMPTY_OUTPUT_TEXT = "Model produced invalid output";
+const EXECUTOR_TEXT = /agent executor error:[^\x00-\x1f\x7f\uFFFD]{0,200}/;
+
+export function classifyErrorPayload(payload: unknown): { kind: ErrorStepKind; detail: string } {
+	const text = typeof payload === "string" ? payload : payload instanceof Uint8Array ? Buffer.from(payload).toString("utf8") : "";
+	// First: its stack trace could contain a status word the generic terminal-status pattern would take as a backend error.
+	if (text.includes(EMPTY_OUTPUT_TEXT)) return { kind: "emptyOutput", detail: EMPTY_OUTPUT_TEXT };
+	const backend = parseAttemptPayload(payload);
+	if (backend) return { kind: "backend", detail: `attempt ${backend.attempt}: ${backend.detail}` };
+	const executor = EXECUTOR_TEXT.exec(text);
+	if (executor) return { kind: "executor", detail: executor[0].trim() };
+	const run = /[^\x00-\x1f\x7f\uFFFD]{12,}/.exec(text);
+	return { kind: "other", detail: (run?.[0] ?? "").slice(0, 160) };
+}
+
+/** Every ERROR_MESSAGE step of this conversation from `fromStep` on, classified. Read-only. */
+export async function readErrorSteps(geminiDir: string, sessionId: string, fromStep: number): Promise<ErrorStep[] | undefined> {
+	const rows = await readErrorRows(geminiDir, sessionId, fromStep, STEPS_BUSY_TIMEOUT_MS);
+	if (!rows) return undefined;
+	return rows.map((row) => ({ idx: Number(row.idx), ...classifyErrorPayload(row.payload) }));
 }
 
 export function conversationDbPath(geminiDir: string, sessionId: string): string {

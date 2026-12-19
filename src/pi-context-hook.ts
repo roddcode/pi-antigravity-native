@@ -1,33 +1,42 @@
 // Coordination with pi-context.
 //
-// pi-context boundary compaction and rollover rewrite history without emitting `session_compact`, so a provider
-// that keeps its own mirror must discard it and rebuild from pi's rewritten messages. Shake currently emits no
-// notification; the hash-prefix check in SessionPool is the backstop there. pi-context calls every function stored
-// in a process-wide Set at globalThis[Symbol.for("claude-bridge:markRebuildHooks")] with (piSessionId, event).
-// The Set is created by whoever registers first; pi-context only reads it and ignores a missing or empty Set.
+// pi-context boundary compaction, rollover and /fresh notify `Symbol.for("claude-bridge:markRebuildHooks")`;
+// shake (auto/cold/manual/rollback) notifies `Symbol.for("pi-context:historyRewriteHooks")` so bridges that
+// want shake invalidation (like pi-agy-bridge) drop their pooled session and persisted resume record immediately
+// without forcing pi-claude-bridge off its deliberate mid-loop reuse path. The hash-prefix check in SessionPool
+// remains the backstop for missed notifications (older pi-context releases, manual branch edits).
+// Each Set is created by whoever registers first; pi-context only reads it and ignores a missing or empty Set.
 // See pi-context/src/runtime/bridge-rebuild.ts and evidence/pi-context-coordination.md.
 
-const REGISTRY_KEY = Symbol.for("claude-bridge:markRebuildHooks");
+const SHARED_REGISTRY_KEY = Symbol.for("claude-bridge:markRebuildHooks");
+const REWRITE_REGISTRY_KEY = Symbol.for("pi-context:historyRewriteHooks");
 
 export type HistoryRewriteHook = (piSessionId: string | null, event: string) => void;
 
-/** Add `hook` to the shared registry (creating it when absent). Returns a function that removes it again. */
-export function registerHistoryRewriteHook(hook: HistoryRewriteHook): () => void {
+function getOrCreateRegistry(key: symbol): Set<unknown> {
 	const holder = globalThis as Record<symbol, unknown>;
-	let hooks = holder[REGISTRY_KEY];
+	let hooks = holder[key];
 	if (!(hooks instanceof Set)) {
 		hooks = new Set<HistoryRewriteHook>();
-		holder[REGISTRY_KEY] = hooks;
+		holder[key] = hooks;
 	}
-	const registry = hooks as Set<unknown>;
-	registry.add(hook);
+	return hooks as Set<unknown>;
+}
+
+/** Add `hook` to both pi-context rewrite registries (creating them when absent). Returns a function that removes it. */
+export function registerHistoryRewriteHook(hook: HistoryRewriteHook): () => void {
+	const shared = getOrCreateRegistry(SHARED_REGISTRY_KEY);
+	const rewrite = getOrCreateRegistry(REWRITE_REGISTRY_KEY);
+	shared.add(hook);
+	rewrite.add(hook);
 	return () => {
-		registry.delete(hook);
+		shared.delete(hook);
+		rewrite.delete(hook);
 	};
 }
 
-/** Test/diagnostic helper: how many hooks are registered right now. */
+/** Test/diagnostic helper: how many hooks are registered right now on the shared registry. */
 export function historyRewriteHookCount(): number {
-	const hooks = (globalThis as Record<symbol, unknown>)[REGISTRY_KEY];
+	const hooks = (globalThis as Record<symbol, unknown>)[SHARED_REGISTRY_KEY];
 	return hooks instanceof Set ? hooks.size : 0;
 }
