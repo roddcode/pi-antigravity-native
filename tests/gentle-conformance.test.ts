@@ -5,11 +5,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Message, Model, TranscriptContext } from "@earendil-works/pi-ai";
+import type { Message, Model, RefreshModelsContext, TranscriptContext } from "@earendil-works/pi-ai";
 import { AgyRuntime } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
-import { createAgyProvider } from "../src/provider.ts";
-import { FALLBACK_DESCRIPTORS, STATIC_MODELS } from "../src/model-catalog.ts";
+import { createAgyProvider, STORED_CATALOG_FRESH_MS } from "../src/provider.ts";
+import { writeApiKey } from "../src/accounts.ts";
 import {
 	createGentleUsageSource,
 	fetchQuota,
@@ -31,7 +31,20 @@ import {
 // provider/api/account, stale alias, missing api, refusal before an aborted signal); it is not repeated here.
 
 const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
-const MODEL = STATIC_MODELS[0]!;
+/** The model shape a host receives from ACP discovery; the bridge ships no static catalog. */
+const MODEL: Model<string> = {
+	id: "gemini-4-neon",
+	name: "Gemini 4 Neon",
+	api: "agy-acp",
+	provider: "agy",
+	baseUrl: "process://agy-acp",
+	reasoning: true,
+	thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_000_000,
+	maxTokens: 64_000,
+};
 const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown as TranscriptContext);
 
 /** A valid `agy usage --json` answer with one Gemini window per entry, in the order given. */
@@ -320,39 +333,70 @@ test("streaming: the event sequence Pi and Gentle render is ordered, paired, and
 });
 
 // ---------------------------------------------------------------------------
-// Provider identity on the fallback path
+// Provider identity before and after discovery
 // ---------------------------------------------------------------------------
 
-test("fallback: before the first handshake the models belong to this provider, never to another account", async () => {
+/** The two base models the fake ACP peer reports in `session/new`. */
+const DISCOVERED_IDS = ["gemini-4-neon", "claude-opus-5-5"];
+
+async function refreshProvider(
+	provider: ReturnType<typeof createAgyProvider>,
+	overrides: Partial<RefreshModelsContext> = {},
+): Promise<void> {
+	assert.ok(provider.refreshModels, "the provider refreshes its catalog from discovery");
+	const context: RefreshModelsContext = {
+		allowNetwork: true,
+		signal: new AbortController().signal,
+		publish: async (publication) => {
+			publication.update?.();
+			return true;
+		},
+		...overrides,
+	};
+	await provider.refreshModels(context);
+}
+
+test("provider: no models before discovery, then exactly the models the ACP handshake reports", async () => {
 	await withTempHome(async (home) => {
-		const env = { PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home };
-		const runtime = new AgyRuntime({ env });
+		const env = { PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home, PI_AGY_RESUME: "0" };
+		const runtime = new AgyRuntime({ env, pool: { buildArgs: () => [FAKE_ACP] } });
 		const provider = createAgyProvider(runtime);
 		try {
-			// The static fallback list is what Pi offers before `agy` has reported anything.
-			const models = await provider.getModels();
-			assert.deepEqual(models.map((model) => model.id), FALLBACK_DESCRIPTORS.map((descriptor) => descriptor.id));
-			for (const model of models as Model<string>[]) {
-				assert.equal(model.provider, "agy");
-				assert.equal(model.api, "agy-acp");
-			}
+			// Before `agy` reports anything, no model is invented for this provider.
+			assert.deepEqual((await provider.getModels()).map((model) => model.id), []);
 			assert.equal(provider.id, "agy");
 			// The sign-in surface is this provider's own: a subscription login, not a billed key.
 			const oauth = provider.auth.oauth;
 			assert.ok(oauth, "the provider advertises its sign-in surface");
 			assert.equal(oauth.isSubscription, true);
 			assert.match(oauth.name ?? "", /Antigravity subscription/);
+
+			await refreshProvider(provider);
+			const models = (await provider.getModels()) as Model<string>[];
+			assert.deepEqual(models.map((model) => model.id), DISCOVERED_IDS);
+			for (const model of models) {
+				assert.equal(model.provider, "agy");
+				assert.equal(model.api, "agy-acp");
+			}
 		} finally {
 			await runtime.dispose();
 		}
 
 		// An extra account gets its own provider and api ids, and no model of it may claim the default account's.
-		const work = new AgyRuntime({ env, account: { id: "work", alias: "work", enabled: true, createdAt: 0 } });
+		// It signs in with its own stored key so the fake ACP peer needs no account log identity line.
+		await writeApiKey(path.join(home, "accounts", "work", "api-key"), "test-key-0123456789abcdef");
+		const work = new AgyRuntime({
+			env,
+			pool: { buildArgs: () => [FAKE_ACP] },
+			account: { id: "work", alias: "work", enabled: true, createdAt: 0, auth: "api-key" },
+		});
 		const workProvider = createAgyProvider(work);
 		try {
 			assert.equal(workProvider.id, "agy-work");
+			assert.deepEqual((await workProvider.getModels()).map((model) => model.id), []);
+			await refreshProvider(workProvider);
 			const models = (await workProvider.getModels()) as Model<string>[];
-			assert.equal(models.length, FALLBACK_DESCRIPTORS.length);
+			assert.deepEqual(models.map((model) => model.id), DISCOVERED_IDS);
 			for (const model of models) {
 				assert.equal(model.provider, "agy-work");
 				assert.equal(model.api, "agy-acp-work");
@@ -363,9 +407,10 @@ test("fallback: before the first handshake the models belong to this provider, n
 		}
 
 		// API-key mode says so on the sign-in surface instead of advertising a subscription it does not have.
-		const apiKey = new AgyRuntime({ env, defaultAuth: "api-key" });
+		const apiKey = new AgyRuntime({ env, pool: { buildArgs: () => [FAKE_ACP] }, defaultAuth: "api-key" });
 		const apiKeyProvider = createAgyProvider(apiKey);
 		try {
+			assert.deepEqual((await apiKeyProvider.getModels()).map((model) => model.id), []);
 			const oauth = apiKeyProvider.auth.oauth;
 			assert.ok(oauth, "the provider advertises its sign-in surface");
 			assert.equal(oauth.isSubscription, false);
@@ -374,4 +419,38 @@ test("fallback: before the first handshake the models belong to this provider, n
 			await apiKey.dispose();
 		}
 	});
+});
+
+test("provider: stored catalog restores while fresh, refreshes when stale, and empty discovery stays empty", async () => {
+	let discovers = 0;
+	const runtime = {
+		account: undefined,
+		providerIds: { provider: "agy", api: "agy-acp" },
+		authMode: "google",
+		trace: () => undefined,
+		observedWindows: new Map<string, number>(),
+		pool: {
+			cachedDiscovery: undefined,
+			discover: async () => {
+				discovers += 1;
+				return { configOptions: [], models: { availableModels: [] } };
+			},
+		},
+	} as unknown as AgyRuntime;
+	const provider = createAgyProvider(runtime);
+	assert.deepEqual(provider.getModels(), []);
+
+	const storedModel: Model<string> = { ...MODEL, name: "Stored Neon" };
+	await refreshProvider(provider, { stored: { models: [storedModel], checkedAt: Date.now() } });
+	assert.equal(discovers, 0, "a fresh stored catalog is restored without a network phase");
+	assert.deepEqual(provider.getModels().map((model) => model.id), [MODEL.id]);
+	assert.equal(provider.getModels()[0]!.name, "Stored Neon");
+	assert.deepEqual(provider.filterModels?.([MODEL], undefined)?.map((model) => model.id), [MODEL.id]);
+
+	await refreshProvider(provider, {
+		stored: { models: [storedModel], checkedAt: Date.now() - STORED_CATALOG_FRESH_MS - 1 },
+	});
+	assert.equal(discovers, 1, "a stale stored catalog triggers the network phase");
+	assert.deepEqual(provider.getModels(), []);
+	assert.deepEqual(provider.filterModels?.([MODEL], undefined), []);
 });

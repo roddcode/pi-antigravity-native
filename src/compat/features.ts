@@ -32,10 +32,14 @@ export interface AgyFeatures {
 	embeddedContext: boolean;
 	/** `promptCapabilities.image`: images may be attached to a prompt. */
 	images: boolean;
+	/** `promptCapabilities.audio`: audio may be attached to a prompt (capability reporting only; Pi transports no audio). */
+	audio: boolean;
 	sessionClose: boolean;
 	sessionLoad: boolean;
 	sessionResume: boolean;
 	sessionList: boolean;
+	/** `sessionCapabilities.fork`: a session can be forked. */
+	sessionFork: boolean;
 }
 
 export interface FeatureReport {
@@ -199,6 +203,7 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 		systemPromptAppend: advertised(systemPrompt?.append),
 		embeddedContext: promptCapabilities?.embeddedContext === true || promptCapabilities?.embedded_context === true,
 		images: promptCapabilities?.image === true || promptCapabilities?.images === true,
+		audio: promptCapabilities?.audio === true,
 		sessionClose: advertised(sessionCapabilities?.close),
 		sessionLoad:
 			advertised(sessionCapabilities?.load) ||
@@ -206,6 +211,7 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 			capabilities?.load_session === true,
 		sessionResume: advertised(sessionCapabilities?.resume),
 		sessionList: advertised(sessionCapabilities?.list),
+		sessionFork: advertised(sessionCapabilities?.fork),
 	};
 
 	const authMethodsRaw = root.authMethods ?? root.auth_methods;
@@ -299,6 +305,9 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 	}
 	if (!features.sessionList) {
 		warnings.push("session/list is not advertised; session pickers fall back to pi's own session history.");
+	}
+	if (!features.sessionFork) {
+		warnings.push("session/fork is not advertised; a forked session will start a new conversation instead.");
 	}
 	if (authMethods.length === 0 && problems.length === 0) {
 		warnings.push("agy advertised no auth methods; if authentication fails, run `agy` once to log in or `agy acp --login`.");

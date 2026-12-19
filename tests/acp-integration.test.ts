@@ -18,12 +18,33 @@ import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
 import { createAgyProvider } from "../src/provider.ts";
 import { setCachedQuota, parseQuotaJson } from "../src/quota.ts";
-import { STATIC_MODELS } from "../src/model-catalog.ts";
 import type { AccountRecord } from "../src/accounts.ts";
 import { buildDoctor } from "../src/doctor.ts";
 
 const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
-const MODEL = STATIC_MODELS[0]!;
+/** A model shape a host obtains from ACP discovery; the bridge ships no static catalog. */
+const testModel = (id: string, name: string, levels: string[]): Model<any> => ({
+	id,
+	name,
+	api: "agy-acp",
+	provider: "agy",
+	baseUrl: "process://agy-acp",
+	reasoning: true,
+	thinkingLevelMap: {
+		off: null,
+		minimal: null,
+		low: levels.includes("low") ? "low" : null,
+		medium: levels.includes("medium") ? "medium" : null,
+		high: levels.includes("high") ? "high" : null,
+		xhigh: levels.includes("xhigh") ? "xhigh" : null,
+		max: null,
+	},
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_000_000,
+	maxTokens: 64_000,
+});
+const MODEL = testModel("gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]);
 const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown as TranscriptContext);
 
 async function withRuntime(
@@ -385,6 +406,8 @@ test("ACP integration: quota exhaustion stays isolated from Codex and OpenCode G
 	await withRuntime(async (runtime, home) => {
 		const codex = fauxProvider({ provider: "codex", api: "openai-codex-responses", models: [{ id: "gpt-6.2-sol" }] });
 		const openCodeGo = fauxProvider({ provider: "opencode-go", api: "opencode-go-chat", models: [{ id: "go-coder" }] });
+		// No static catalog: the provider's baseline models come from the handshake the fake serves.
+		await runtime.pool.discover();
 		const agy = createAgyProvider(runtime);
 		const testEnv: Record<string, string> = { PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home, PI_AGY_RESUME: "0" };
 		const models = createModels({
@@ -985,7 +1008,7 @@ async function resumeRecordOf(home: string, piSessionId: string): Promise<{ acpS
 }
 
 /** Claude has its own id and levels, so a resumed session running agy's default model or thinking level is visible. */
-const CLAUDE = STATIC_MODELS.find((candidate) => candidate.id === "claude-opus-5-5")!;
+const CLAUDE = testModel("claude-opus-5-5", "Claude Opus 5.5", ["low", "medium", "high"]);
 
 test("ACP resume: a restarted agy reattaches the recorded conversation without replaying history", async (t) => {
 	if (!hasConversationStore()) return t.skip("node:sqlite is unavailable, so agy's conversation store cannot be read");

@@ -94,9 +94,12 @@ test("doctor: agy's stderr tail is sanitized too", async () => {
 			status: () => ({ alive: false, pid: undefined, idle: 0, busy: 0, stderrTail: leaked }),
 		},
 	} as unknown as AgyRuntime;
-	const text = (await buildDoctor(runtime)).lines.join("\n");
+	const lines = (await buildDoctor(runtime)).lines;
+	const text = lines.join("\n");
 	assert.equal(text.includes(leaked), false, `the tail is redacted:\n${text}`);
 	assert.match(text.replace(/\\/g, "/"), /agy stderr \(tail\): ~\/\.gemini\/log\/agy\.log: failed to read token/);
+	assert.ok(lines.includes("models (reported by agy): 0"), `no-discovery reports zero models:\n${text}`);
+	assert.equal(lines.some((line) => /^\s+agy\//.test(line)), false, `no static model lines:\n${text}`);
 });
 
 test("doctor: the one-line summary stays first and the verdict stays last", async () => {

@@ -3,7 +3,7 @@
 
 import { formatFeatureReport } from "./compat/features.ts";
 import { historyRewriteHookCount } from "./pi-context-hook.ts";
-import { describeModels, FALLBACK_DESCRIPTORS, toPiModels } from "./model-catalog.ts";
+import { describeModels, toPiModels } from "./model-catalog.ts";
 import { describeError } from "./errors.ts";
 import { getCachedQuota } from "./quota.ts";
 import type { AgyRuntime } from "./runtime.ts";
@@ -64,10 +64,9 @@ export async function buildDoctor(
 		const discovery = await runtime.pool.discover(options.force === true);
 		if (runtime.report) lines.push(...formatFeatureReport(runtime.report));
 		const descriptors = describeModels(discovery);
-		const reported = descriptors.length > 0;
-		const models = toPiModels(reported ? descriptors : FALLBACK_DESCRIPTORS, runtime.observedWindows);
+		const models = toPiModels(descriptors, runtime.observedWindows);
 		lines.push("login/handshake: ok");
-		lines.push(`models (${reported ? "reported by agy" : "static fallback"}): ${models.length}`);
+		lines.push(`models (reported by agy): ${models.length}`);
 		for (const model of models) {
 			const levels = Object.entries(model.thinkingLevelMap ?? {})
 				.filter(([, value]) => value !== null)

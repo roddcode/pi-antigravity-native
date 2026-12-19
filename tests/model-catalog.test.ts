@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-	FALLBACK_DESCRIPTORS,
 	describeModels,
 	thoughtLevelFor,
 	toPiModel,
@@ -138,7 +137,7 @@ const SESSION_NEW_AGY_1_6_1: MeasuredSessionNew = {
 	},
 };
 
-test("describeModels: derives Gemini Helium from agy 1.6.1 session/new, with no static Helium list in src", async () => {
+test("describeModels: derives Gemini Helium from agy 1.6.1 session/new, with no static catalog in src", async () => {
 	const descriptors = describeModels(SESSION_NEW_AGY_1_6_1);
 	const helium = descriptors.find((descriptor) => descriptor.id === "gemini-helium");
 	assert.deepEqual(helium, {
@@ -148,14 +147,15 @@ test("describeModels: derives Gemini Helium from agy 1.6.1 session/new, with no 
 	});
 	assert.equal(toPiModel(helium!).name, "Gemini Helium");
 
-	// The static fallback and the catalog source carry no Helium entry: it can only come from the handshake.
-	assert.equal(
-		FALLBACK_DESCRIPTORS.some((descriptor) => descriptor.id.includes("helium") || /helium/i.test(descriptor.name)),
-		false,
-		"FALLBACK_DESCRIPTORS must not contain a static Helium entry",
-	);
-	const source = await readFile(new URL("../src/model-catalog.ts", import.meta.url), "utf8");
-	assert.equal(/["']gemini-helium["']/.test(source), false, "src/model-catalog.ts must not hardcode gemini-helium");
+	// Models come only from the handshake: the catalog and provider sources carry no static list.
+	const catalogSource = await readFile(new URL("../src/model-catalog.ts", import.meta.url), "utf8");
+	const providerSource = await readFile(new URL("../src/provider.ts", import.meta.url), "utf8");
+	const doctorSource = await readFile(new URL("../src/doctor.ts", import.meta.url), "utf8");
+	assert.equal(/FALLBACK_DESCRIPTORS|STATIC_MODELS/.test(`${catalogSource}\n${providerSource}\n${doctorSource}`), false);
+	const modelIdLiteral = /["'](?:gemini-4-neon|gemini-4-carbon|gemini-4-hydrogen|gemini-helium|gemini-pro-orchestrator(?:-neon)?|claude-opus-5-5|claude-sonnet-5-5)["']/;
+	assert.equal(modelIdLiteral.test(catalogSource), false, "src/model-catalog.ts must not hardcode a model catalog");
+	assert.equal(modelIdLiteral.test(providerSource), false, "src/provider.ts must not hardcode a model catalog");
+	assert.equal(/["']gemini-helium["']/.test(catalogSource), false, "src/model-catalog.ts must not hardcode gemini-helium");
 
 	// Removing the base option from the handshake removes the model: nothing in src invents it.
 	const withoutHelium: MeasuredSessionNew = {

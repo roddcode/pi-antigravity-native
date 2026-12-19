@@ -14,9 +14,7 @@ import { labelFor, maskEmail } from "./accounts.ts";
 import {
 	describeModels,
 	DEFAULT_IDS,
-	FALLBACK_DESCRIPTORS,
 	PROVIDER_ID,
-	STATIC_MODELS,
 	toPiModels,
 	API_ID,
 	type ProviderIds,
@@ -49,10 +47,13 @@ export function createAgyProvider(runtime: AgyRuntime) {
 		: apiKeyMode
 			? "Antigravity (agy acp, API key)"
 			: undefined;
-	// A provider registered again (alias rename, account edit) starts from what this account's process already reported,
-	// not from the static list: an account on a smaller plan must keep showing only its own models.
-	const known = account && runtime.pool.cachedDiscovery ? describeModels(runtime.pool.cachedDiscovery) : [];
-	let discoveredIds: Set<string> | undefined = known.length > 0 ? new Set(known.map((descriptor) => descriptor.id)) : undefined;
+	// A provider registered again (alias rename, account edit) starts from what this account's process already reported;
+	// before the first discovery no model is invented for it.
+	const cachedDiscovery = runtime.pool.cachedDiscovery;
+	const known = cachedDiscovery ? describeModels(cachedDiscovery) : [];
+	let discoveredIds: Set<string> | undefined = cachedDiscovery
+		? new Set(known.map((descriptor) => descriptor.id))
+		: undefined;
 	const streamAgy = makeStreamAgy(runtime);
 	const externalOAuthMarker = () => ({
 		type: "oauth" as const,
@@ -107,14 +108,13 @@ export function createAgyProvider(runtime: AgyRuntime) {
 				},
 			},
 		},
-		models: account ? toPiModels(known.length > 0 ? known : FALLBACK_DESCRIPTORS, runtime.observedWindows, ids) : STATIC_MODELS,
+		models: toPiModels(known, runtime.observedWindows, ids),
 		async fetchModels(context) {
 			context.signal.throwIfAborted();
 			runtime.trace("provider.fetchModels");
 			const discovery = await runtime.pool.discover(Boolean(context.force), context.signal);
 			context.signal.throwIfAborted();
-			const descriptors = describeModels(discovery);
-			return toPiModels(descriptors.length > 0 ? descriptors : FALLBACK_DESCRIPTORS, runtime.observedWindows, ids);
+			return toPiModels(describeModels(discovery), runtime.observedWindows, ids);
 		},
 		filterModels(models) {
 			const current = discoveredIds;

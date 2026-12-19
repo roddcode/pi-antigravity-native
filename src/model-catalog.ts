@@ -2,9 +2,7 @@
 //
 // Source of truth is what agy itself reports in `session/new`: the `model` config option (selectable models) and the
 // `thought_level` option (low/medium/high), plus the `models` block that lists every model/level variant with a
-// display name. A static fallback keeps the provider usable before the first discovery succeeds. It lists only models
-// agy 1.5.21 still serves (1.5.21 retired Gemini 3.8 Flash, Gemini 4 Argon and GPT-OSS 120B and answers
-// `Unknown model ID` for them); the orchestrators and anything newer come from discovery only.
+// display name. There is no static catalog: models come only from discovery (or the host's cached catalog).
 
 import type { Model } from "@earendil-works/pi-ai";
 import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
@@ -26,14 +24,6 @@ export interface AgyModelDescriptor {
 	/** Level baked into the id (for example `gpt-oss-120b-medium`); such models never get `thought_level` set. */
 	fixedLevel?: string;
 }
-
-export const FALLBACK_DESCRIPTORS: readonly AgyModelDescriptor[] = [
-	{ id: "gemini-4-neon", name: "Gemini 4 Neon", levels: ["low", "medium", "high", "xhigh"] },
-	{ id: "gemini-4-carbon", name: "Gemini 4 Carbon", levels: ["low", "medium", "high"] },
-	{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", levels: ["low", "medium", "high", "xhigh"] },
-	{ id: "claude-opus-5-5", name: "Claude Opus 5.5", levels: ["low", "medium", "high"] },
-	{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", levels: ["low", "medium", "high"] },
-];
 
 const FIXED_LEVEL = /-(low|medium|high)$/;
 const DEFAULT_LEVELS = ["low", "medium", "high"];
@@ -206,8 +196,6 @@ export function toPiModels(
 ): AgyModel[] {
 	return descriptors.map((descriptor) => toPiModel(descriptor, observedWindows.get(descriptor.id), ids));
 }
-
-export const STATIC_MODELS: AgyModel[] = toPiModels(FALLBACK_DESCRIPTORS);
 
 /** The value to send as ACP `thought_level` for a pi reasoning level, or undefined to leave agy's default. */
 export function thoughtLevelFor(model: Pick<AgyModel, "id" | "reasoning" | "thinkingLevelMap">, reasoning: string | undefined): string | undefined {

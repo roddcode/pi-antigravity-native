@@ -7,14 +7,26 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AssistantMessage, Message, TranscriptContext } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
-import { STATIC_MODELS } from "../src/model-catalog.ts";
 import { AgyError, agyErrorDiagnostic, normalizeAgyError } from "../src/errors.ts";
 
 const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
-const MODEL = STATIC_MODELS[0]!;
+/** A model shape a host obtains from ACP discovery; the bridge ships no static catalog. */
+const MODEL: Model<any> = {
+	id: "gemini-4-neon",
+	name: "Gemini 4 Neon",
+	api: "agy-acp",
+	provider: "agy",
+	baseUrl: "process://agy-acp",
+	reasoning: true,
+	thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_000_000,
+	maxTokens: 64_000,
+};
 const ctx = (messages: Message[]): TranscriptContext => ({ messages } as unknown as TranscriptContext);
 
 async function withRuntime(

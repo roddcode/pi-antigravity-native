@@ -204,10 +204,12 @@ export class AgyRuntime {
 				systemPromptAppend: true,
 				embeddedContext: true,
 				images: true,
+				audio: false,
 				sessionClose: true,
 				sessionLoad: false,
 				sessionResume: false,
 				sessionList: false,
+				sessionFork: false,
 			}
 		);
 	}
