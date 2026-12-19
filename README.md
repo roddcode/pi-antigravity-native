@@ -25,12 +25,16 @@ Node.js `>= 22.19.0`, a signed-in Antigravity CLI (`agy >= 1.5.1`), and Pi `>= 1
 | Tools stay in Pi | On a tool call the bridge cancels the ACP turn and returns `stopReason: "toolUse"`. Pi runs the tool with its own approvals, cards and hooks, with no parked turn and no 180-second MCP timeout. |
 | Reasoning streams natively | `agent_thought_chunk` becomes Pi's `thinking_start` / `thinking_delta` / `thinking_end`, so thinking folds behave as they do with any other provider. |
 | Real images | Image inputs travel as ACP image blocks with SHA-256 digests, so warm session reuse survives a pasted screenshot. |
-| Quota without spending a turn | On the versions measured so far (`1.5.25` and `1.5.26`), `agy usage --json` runs no turn and reports the default Google account's 5-hour and weekly windows, answering even while the quota is exhausted. Gentle Shell shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip and warnings at 20% and 0%. |
+| Quota without spending a turn | On the versions measured so far (`1.5.25`, `1.5.26` and `1.6.1`), `agy usage --json` runs no turn and reports the default Google account's 5-hour and weekly windows, answering even while the quota is exhausted. Gentle Shell shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip and warnings at 20% and 0%. |
 | Failures you can report | A classified failure carries a stable `code` in `AssistantMessage.diagnostics`, beside the readable message, so a `/bug` report names what happened instead of quoting a sentence. |
 | Several accounts | Extra accounts register their own providers (`agy-<alias>`), so a model list can span accounts. |
 | Cross-platform lifecycle | Zero direct runtime npm dependencies; the only peers are the Pi packages the host already provides. Process trees, atomic writes and PID-checked conversation locks are implemented against Node 22+ built-ins, `taskkill /T` on Windows and process groups on POSIX. |
 
 Two things it deliberately does not do: it never reads, stores or transmits the Google OAuth credentials of your sign-in, and it never shows one account's quota under another account's name. In the explicit API-key mode the key you configure is stored in that account's own directory and is never logged. An extra account or an API-key account reports quota as unavailable, because `agy usage` cannot address it.
+
+## How the ACP integration works
+
+Pi keeps the agent loop, tools, approvals, history and extensions. The extension registers an `agy` provider and talks to Google's official `agy acp` process over ACP (JSON-RPC 2.0 on stdio); `agy` is only the model backend. Models and reasoning levels come from the ACP handshake (`initialize` and `session/new`) instead of a bundled catalog, so a release that reports Gemini Helium or different levels is usable without a bridge change. A warm session is reused only while Pi's transcript extends the prefix `agy` already holds; a persisted session reattaches with `session/resume` without replaying history; and when a forked Pi session needs the same context, the bridge copies an idle matching `agy` session with `session/fork` if the handshake advertises it. Quota comes from the free `agy usage --json` command for the default Google sign-in account; `/usage` over ACP returns human-readable text, so it is not parsed. The runtime conditions are part of this model: `agy` must be installed and signed in, sessions run in its default-agent mode, the extension never reads, stores or forwards the Google OAuth credentials, and media support stops at what Pi's message types can carry (text and images today). `agy`'s shared local server (`agy server`) serves the interactive CLI and Agent View; `agy acp` has no attach flag, so the bridge keeps its own single-process session pool.
 
 ## Quickstart
 
@@ -58,12 +62,12 @@ Sessions run with `agy`'s default agent (`agentScript=false`), so they cost what
 
 | Environment | Status |
 |---|---|
-| Antigravity CLI (`agy acp`) | Contract probe on `1.5.27`, baseline committed. Additive delta over `1.5.26`: `promptCapabilities.audio`, which this bridge does not consume |
-| Gentle Shell (CLI and GPUI Desktop) | Last authenticated run: `0.1.0` on Windows 11 (RPC, native tools, thinking, Engram). `0.2.0` is covered by CI and by loading the exact tarball in isolated profiles, not by a new authenticated run |
-| Pi Coding Agent (`>= 1.7.0`) | Last authenticated run: `0.1.0` on Windows 11 (`1.7.0`, thinking streaming, native tools). `0.2.0` is covered by CI and the isolated tarball load |
+| Antigravity CLI (`agy acp`) | Tested on `1.6.1`, baseline committed (`compat/baselines/agy-1.6.1.json`): 23 session models including Gemini Helium levels, 3 auth methods, `sessionCapabilities.fork/resume/load/list/close`, `_meta.antigravity.turnUsage`. Probe reports identical |
+| Gentle Shell (CLI and GPUI Desktop) | Last authenticated host session: `0.1.0` on Windows 11 (RPC, native tools, thinking, Engram). `0.2.0` and this `0.3.0` candidate are covered by CI, the exact-tarball load and the live qualification suite through the extension runtime, not by a new GPUI host session |
+| Pi Coding Agent (`>= 1.7.0`) | Last authenticated host session: `0.1.0` on Windows 11 (`1.7.0`, thinking streaming, native tools). The live qualification suite on `1.6.1` exercises the extension runtime against real `agy`; a standalone Pi host session is still pending |
 | OS and Node | Windows, Ubuntu and macOS in CI on Node 22 and 24 |
-| `agy usage --json` | Measured free on `1.5.26` (`num_turns: 0`, `total_tokens: 0`). Not re-measured on `1.5.27`: the installed CLI answered `Eligibility check failed` for this account |
-| Live qualification suite | Nine cases, `PI_AGY_QUALIFY=1`. None executed for `0.2.0`: no eligible account here. They are skipped, not approved |
+| `agy usage --json` | Measured free on `1.5.26` and `1.6.1` (`num_turns: 0`, `total_tokens: 0`) |
+| Live qualification suite | Nine cases, `PI_AGY_QUALIFY=1`: 9/9 passed on `agy 1.6.1` (2026-12-19, ~96 s, Windows 11) |
 
 Full empirical matrix, including which rows are live and which are simulated: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
