@@ -1,0 +1,67 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import type { ImageContent, UserMessage } from "@earendil-works/pi-ai";
+import { canonicalMessage, hashChain, hashPrompt, serializeLatest, splitContext } from "../src/transcript.ts";
+
+const IMAGE: ImageContent = {
+	type: "image",
+	data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+	mimeType: "image/png",
+};
+
+const mediaOnlyUser = (image: ImageContent = IMAGE, timestamp = 1): UserMessage => ({
+	role: "user",
+	content: [image],
+	timestamp,
+});
+
+test("media-only user message: splitContext + serializeLatest yields an image marker prompt and one image", () => {
+	const message = mediaOnlyUser();
+	const split = splitContext([message]);
+
+	assert.equal(split.history.length, 0);
+	assert.equal(split.latest.length, 1);
+	assert.equal(split.latest[0], message);
+
+	const latest = serializeLatest(split.latest);
+	assert.equal(latest.text, "[image 1]");
+	assert.ok(latest.text.trim().length > 0, "the prompt text must not be empty for a media-only turn");
+	assert.deepEqual(latest.images, [IMAGE]);
+});
+
+test("media-only user message: canonical message and hash chain include the image digest", () => {
+	const message = mediaOnlyUser();
+	const digest = createHash("sha256").update(`image/png\u0000${IMAGE.data}`, "utf8").digest("hex");
+	const canonical = canonicalMessage(message);
+	assert.match(canonical, /"t":"image"/);
+	assert.ok(canonical.includes(digest), "canonical message must carry the image digest");
+	assert.equal(canonicalMessage(mediaOnlyUser(IMAGE, 999)), canonical, "volatile timestamps do not change the digest");
+
+	const otherImage: ImageContent = { ...IMAGE, data: "AAAA" };
+	assert.notEqual(canonicalMessage(mediaOnlyUser(otherImage)), canonical, "different image bytes change the digest");
+
+	const parts = { system: "", tools: "[]", model: "gemini-helium", thought: "high" };
+	const chain = hashChain(parts, [message]);
+	assert.equal(chain.length, 2);
+	assert.deepEqual(hashChain(parts, [mediaOnlyUser(IMAGE, 42)]), chain);
+	assert.equal(chain[1], createHash("sha256").update(`${chain[0]}\n${canonical}`, "utf8").digest("hex"));
+
+	const changedChain = hashChain(parts, [mediaOnlyUser(otherImage)]);
+	assert.equal(changedChain[0], chain[0], "the request head is unchanged");
+	assert.notEqual(changedChain[1], chain[1], "a different image changes the transcript link");
+});
+
+test("media-only user message: hashPrompt covers the built ACP text and image blocks", () => {
+	const latest = serializeLatest([mediaOnlyUser()]);
+	const prompt = [
+		{ type: "text" as const, text: latest.text },
+		...latest.images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+	];
+	const digest = hashPrompt(prompt);
+	assert.match(digest, /^[0-9a-f]{64}$/);
+	assert.equal(hashPrompt(prompt), digest);
+
+	const changed = [{ ...prompt[0] }, { ...prompt[1], data: "AAAA" }];
+	assert.notEqual(hashPrompt(changed), digest);
+});
