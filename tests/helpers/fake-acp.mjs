@@ -206,14 +206,48 @@ rl.on("line", (line) => {
 		// Random like agy's own ids: a new process must never mint the id a previous process's store already holds.
 		const sessionId = randomUUID();
 		sessions.set(sessionId, sessionState("new"));
-		send({
+		const result = {
 			jsonrpc: "2.0",
 			id,
 			result: {
 				sessionId,
 				configOptions: configOptions(),
 			},
-		});
+		};
+		if (process.env.FAKE_ACP_EARLY_USAGE === "1") {
+			// agy 1.6.1 emits these right after session/new; a single write puts the response and notifications in one chunk.
+			const lines = [
+				JSON.stringify(result),
+				JSON.stringify({
+					jsonrpc: "2.0",
+					method: "session/update",
+					params: {
+						sessionId,
+						update: {
+							sessionUpdate: "available_commands_update",
+							availableCommands: [{ name: "usage", description: "Show session token usage and account quota" }],
+							futureField: { additive: true },
+						},
+					},
+				}),
+				JSON.stringify({
+					jsonrpc: "2.0",
+					method: "session/update",
+					params: {
+						sessionId,
+						update: {
+							sessionUpdate: "usage_update",
+							used: 0,
+							size: 1048576,
+							_meta: { antigravity: { turnUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } } },
+						},
+					},
+				}),
+			];
+			process.stdout.write(`${lines.join("\n")}\n`);
+			return;
+		}
+		send(result);
 		return;
 	}
 
@@ -333,6 +367,53 @@ rl.on("line", (line) => {
 				clearTimeout(timer);
 				activeCancels.delete(sid);
 				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled", usage: { inputTokens: 100, outputTokens: 20 } } });
+			});
+			return;
+		}
+
+		if (text.includes("[SCENARIO:NATIVE_TOOL]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_native_fixed",
+				title: "read_file",
+				name: "read_file",
+				rawInput: { Path: "README.md" },
+			});
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call_update",
+				toolCallId: "call_native_fixed",
+				status: "in_progress",
+				futureField: true,
+			});
+			const timer = setTimeout(() => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			}, 5_000);
+			activeCancels.set(sid, () => {
+				clearTimeout(timer);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:UNKNOWN_UPDATE]")) {
+			sendUpdate(sid, { sessionUpdate: "session_info_update", title: "Unknown to the bridge", extra: { nested: true } });
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				messageId: "step-1",
+				content: { type: "text", text: "Tolerated unknown update fields." },
+				futureField: 1,
+			});
+			send({
+				jsonrpc: "2.0",
+				id,
+				result: {
+					stopReason: "end_turn",
+					usage: { inputTokens: 10, outputTokens: 4 },
+					_meta: { antigravity: { turnUsage: { inputTokens: 10, outputTokens: 4 } } },
+					futureResultField: true,
+				},
 			});
 			return;
 		}

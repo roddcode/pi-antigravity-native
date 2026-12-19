@@ -255,7 +255,8 @@ class Translator {
 		// <pi_tool_call> block (a tool-call event from the flush) is dropped.
 		for (const event of this.#parser.end()) if (event.type === "text") this.#delta("text", event.text);
 		this.#parser = new ToolCallStreamParser();
-		this.#toolCall({ id: makeToolCallId(), name: mapped.name, arguments: mapped.arguments, raw: "" });
+		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
+		this.#toolCall({ id: acpToolCallId ?? makeToolCallId(), name: mapped.name, arguments: mapped.arguments, raw: "" });
 		return true;
 	}
 

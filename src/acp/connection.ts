@@ -43,6 +43,9 @@ export interface ExitInfo {
 export const PERMISSION_DENIED_UPDATE = "pi_agy_permission_denied";
 
 const STDERR_TAIL_BYTES = 8 * 1024;
+/** Bounds for updates that arrive for a session before its listener is attached (see #buffer). */
+const MAX_PENDING_SESSIONS = 16;
+const MAX_PENDING_UPDATES_PER_SESSION = 64;
 
 /** This package's identity in the ACP handshake. The version is read from package.json (npm always publishes it next
  *  to `src/`), so the handshake cannot advertise a version this package is not. */
@@ -97,6 +100,8 @@ export class AcpProcess {
 	#rpc: JsonRpcSession;
 	#options: AcpProcessOptions;
 	#listeners = new Map<string, UpdateListener>();
+	/** Ordered updates seen for a session whose listener is not attached yet (setup response + notifications in one chunk). */
+	#pending = new Map<string, AcpUpdate[]>();
 	#stderrTail = "";
 	#exit: ExitInfo | undefined;
 	#lastError: string | undefined;
@@ -188,12 +193,32 @@ export class AcpProcess {
 		const { sessionId, update } = params as { sessionId?: unknown; update?: unknown };
 		if (typeof sessionId !== "string" || typeof update !== "object" || update === null) return;
 		const listener = this.#listeners.get(sessionId);
-		if (!listener) return;
+		if (listener) {
+			this.#deliver(listener, update as AcpUpdate);
+			return;
+		}
+		this.#buffer(sessionId, update as AcpUpdate);
+	}
+
+	#deliver(listener: UpdateListener, update: AcpUpdate): void {
 		try {
-			listener(update as AcpUpdate);
+			listener(update);
 		} catch (error) {
 			this.#lastError = `update listener failed: ${error instanceof Error ? error.message : String(error)}`;
 		}
+	}
+
+	/** A setup result (`session/new`, `session/resume`, `session/fork`) and the notifications that follow it can arrive in
+	 *  one read chunk, before the caller has the session id to attach a listener. Keep a bounded, ordered tail per
+	 *  session so `listen` flushes those updates instead of dropping them. */
+	#buffer(sessionId: string, update: AcpUpdate): void {
+		let queued = this.#pending.get(sessionId);
+		if (!queued) {
+			if (this.#pending.size >= MAX_PENDING_SESSIONS) return;
+			queued = [];
+			this.#pending.set(sessionId, queued);
+		}
+		if (queued.length < MAX_PENDING_UPDATES_PER_SESSION) queued.push(update);
 	}
 
 	async #onRequest(method: string, params: unknown): Promise<unknown> {
@@ -254,6 +279,11 @@ export class AcpProcess {
 	/** Route this session's `session/update` notifications to `listener` until the returned disposer is called. */
 	listen(sessionId: string, listener: UpdateListener): () => void {
 		this.#listeners.set(sessionId, listener);
+		const queued = this.#pending.get(sessionId);
+		if (queued) {
+			this.#pending.delete(sessionId);
+			for (const update of queued) this.#deliver(listener, update);
+		}
 		return () => {
 			if (this.#listeners.get(sessionId) === listener) this.#listeners.delete(sessionId);
 		};
@@ -272,6 +302,7 @@ export class AcpProcess {
 
 	async closeSession(sessionId: string): Promise<void> {
 		this.#listeners.delete(sessionId);
+		this.#pending.delete(sessionId);
 		try {
 			await this.#rpc.request("session/close", { sessionId });
 		} catch (error) {
@@ -284,6 +315,7 @@ export class AcpProcess {
 	async dispose(): Promise<void> {
 		this.#rpc.abortAll("pi-agy-bridge disposed the agy process");
 		this.#listeners.clear();
+		this.#pending.clear();
 		try {
 			if (this.alive) await terminateProcessTree(this.child, { posixGroup: true });
 		} finally {
