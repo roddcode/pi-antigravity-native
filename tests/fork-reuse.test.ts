@@ -21,6 +21,7 @@ interface Harness {
 	logs: string[];
 	promptLog: string;
 	forkLog: string;
+	forkStartLog: string;
 	home: string;
 }
 
@@ -28,6 +29,7 @@ async function withHarness(fn: (harness: Harness) => Promise<void>, env: Record<
 	const home = await mkdtemp(path.join(os.tmpdir(), "agy-fork-test-"));
 	const promptLog = path.join(home, "prompts.jsonl");
 	const forkLog = path.join(home, "forks.jsonl");
+	const forkStartLog = path.join(home, "fork-start.log");
 	const logs: string[] = [];
 	const runtime = new AgyRuntime({
 		env: { ...process.env, PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home, PI_AGY_RESUME: "0" },
@@ -38,12 +40,13 @@ async function withHarness(fn: (harness: Harness) => Promise<void>, env: Record<
 				...process.env,
 				FAKE_ACP_PROMPT_LOG: promptLog,
 				FAKE_ACP_FORK_LOG: forkLog,
+				FAKE_ACP_FORK_START_LOG: forkStartLog,
 				...env,
 			},
 		},
 	});
 	try {
-		await fn({ runtime, logs, promptLog, forkLog, home });
+		await fn({ runtime, logs, promptLog, forkLog, forkStartLog, home });
 	} finally {
 		await runtime.dispose();
 		await rm(home, { recursive: true, force: true, maxRetries: 5 });
@@ -150,5 +153,48 @@ test("fork absent: without the advertised capability the second session replays 
 			assert.equal(logs.some((line) => line.includes("acquire: forked pooled session")), false);
 		},
 		{ FAKE_ACP_NO_FORK: "1" },
+	);
+});
+
+test("fork reservation: the source session cannot be leased while its fork RPC is in flight", async () => {
+	await withHarness(
+		async ({ runtime, promptLog, forkLog, forkStartLog }) => {
+			const answerA = await turn(runtime, [firstUser], "pi-A");
+			const firstPrompts = await readLines(promptLog);
+			const sourceSid = firstPrompts[0]?.sid;
+			assert.ok(sourceSid, "first turn logged its ACP session id");
+
+			// Start the fork from pi-B while the fake peer holds session/fork open for 400 ms.
+			const forkTurn = turn(runtime, [firstUser, answerA, secondUser], "pi-B");
+			const deadline = Date.now() + 2_000;
+			let started = false;
+			while (Date.now() < deadline) {
+				try {
+					started = (await readFile(forkStartLog, "utf8")).trim().length > 0;
+				} catch {
+					started = false;
+				}
+				if (started) break;
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+			assert.ok(started, "the fake peer received session/fork");
+
+			// pi-A asks for its next turn while the fork is still in flight. It must not lease/advance the source.
+			const answerA2 = await turn(runtime, [firstUser, answerA, user("during fork")], "pi-A");
+			const answerB = await forkTurn;
+			assert.match(textOf(answerA2), /^Session .* ok\.$/);
+			assert.match(textOf(answerB), /^Session .* ok\.$/);
+
+			const entries = await readLines(promptLog);
+			assert.equal(entries.length, 3);
+			const during = entries.find((entry) => (entry.text ?? "").includes("during fork"));
+			assert.ok(during, "pi-A's concurrent turn reached agy");
+			assert.notEqual(during?.sid, sourceSid, "pi-A did not lease the reserved source while fork was in flight");
+			assert.ok((during?.text ?? "").includes("# Conversation so far (replayed by pi)"), "it replayed into a fresh session");
+			const forks = await readLines(forkLog);
+			assert.equal(forks.length, 1);
+			assert.equal(forks[0]?.sourceId, sourceSid, "the fork copied the original source session");
+		},
+		{ FAKE_ACP_FORK_DELAY_MS: "400" },
 	);
 });

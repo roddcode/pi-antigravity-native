@@ -878,53 +878,72 @@ export class SessionPool {
 
 	/** Copy an idle session whose chain is the exact prefix of a different Pi session into a new agy session, so a Pi
 	 *  fork does not have to replay its whole history. Only when agy advertises `session/fork`; a failed fork falls back
-	 *  to a fresh session. The source entry stays idle and untouched. */
+	 *  to a fresh session. The source is reserved while the fork is in flight so a concurrent turn of its own Pi session
+	 *  cannot lease or advance the conversation before agy copies it, then released idle again. */
 	async #tryFork(proc: AcpProcess, request: SessionRequest): Promise<Entry | undefined> {
 		const log = this.#options.log;
 		if (this.#options.features?.().sessionFork !== true) return undefined;
 		if (!request.piSessionId || request.latestCount <= 0) return undefined;
-		let source: Entry | undefined;
+		let candidate: Entry | undefined;
 		for (const entry of this.#entries) {
 			if (entry.process !== proc || !entry.piSessionId || entry.piSessionId === request.piSessionId) continue;
 			if (entry.busy || entry.stale || entry.waitingForTool) continue;
 			if (entry.chain.length <= 1) continue;
 			if (request.chain.length - entry.chain.length !== request.latestCount) continue;
 			if (!isLinearContinuation(entry.chain, request.chain)) continue;
-			if (!source || entry.chain.length > source.chain.length) source = entry;
+			if (!candidate || entry.chain.length > candidate.chain.length) candidate = entry;
 		}
-		if (!source) return undefined;
+		if (!candidate) return undefined;
+		const source = candidate;
+		// Reserve before the first await: another acquire for the source Pi session must neither lease this entry nor send
+		// a prompt to it until session/fork has copied its latest position. Clear its idle timer and mark it busy so
+		// #findReusable, #tryFork and #trim all skip it; #invalidate/#drainProcess mark it stale and the finally evicts it.
+		source.busy = true;
+		if (source.timer) clearTimeout(source.timer);
+		source.timer = undefined;
 		const workDir = this.#staging?.workDir ?? this.#config.home;
-		let created: AcpNewSessionResult;
 		try {
-			created = await this.#verifiedOpen(proc, () => proc.forkSession({ sessionId: source.acpSessionId, cwd: workDir }));
-		} catch (error) {
-			log?.(`acquire: session/fork failed (${describeError(error)}); replaying history`);
-			return undefined;
+			let created: AcpNewSessionResult;
+			try {
+				created = await this.#verifiedOpen(proc, () => proc.forkSession({ sessionId: source.acpSessionId, cwd: workDir }));
+			} catch (error) {
+				log?.(`acquire: session/fork failed (${describeError(error)}); replaying history`);
+				return undefined;
+			}
+			const acpSessionId = created.sessionId as string;
+			try {
+				await proc.setConfigOption(acpSessionId, "model", request.modelId);
+				if (request.thoughtLevel) await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
+			} catch (error) {
+				if (this.#canClose()) void this.#track(proc.closeSession(acpSessionId));
+				throw error;
+			}
+			const entry: Entry = {
+				process: proc,
+				acpSessionId,
+				piSessionId: request.piSessionId,
+				chain: [],
+				busy: true,
+				stale: false,
+				waitingForTool: false,
+				leasedAtSeq: 0,
+				systemInline: false,
+				lastUsed: Date.now(),
+				timer: undefined,
+			};
+			this.#entries.add(entry);
+			log?.(`acquire: forked pooled session (${source.chain.length - 1} messages already held)`);
+			return entry;
+		} finally {
+			if (this.#entries.has(source)) {
+				source.busy = false;
+				if (source.stale) this.#evict(source);
+				else {
+					source.lastUsed = Date.now();
+					this.#armTtl(source);
+				}
+			}
 		}
-		const acpSessionId = created.sessionId as string;
-		try {
-			await proc.setConfigOption(acpSessionId, "model", request.modelId);
-			if (request.thoughtLevel) await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
-		} catch (error) {
-			if (this.#canClose()) void this.#track(proc.closeSession(acpSessionId));
-			throw error;
-		}
-		const entry: Entry = {
-			process: proc,
-			acpSessionId,
-			piSessionId: request.piSessionId,
-			chain: [],
-			busy: true,
-			stale: false,
-			waitingForTool: false,
-			leasedAtSeq: 0,
-			systemInline: false,
-			lastUsed: Date.now(),
-			timer: undefined,
-		};
-		this.#entries.add(entry);
-		log?.(`acquire: forked pooled session (${source.chain.length - 1} messages already held)`);
-		return entry;
 	}
 
 	async #openFresh(proc: AcpProcess, request: SessionRequest): Promise<Entry> {

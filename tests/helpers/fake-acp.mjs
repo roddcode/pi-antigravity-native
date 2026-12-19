@@ -278,17 +278,30 @@ rl.on("line", (line) => {
 			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Failed to read session" } });
 			return;
 		}
-		const sessionId = randomUUID();
-		sessions.set(sessionId, sessionState("fork"));
-		const forkLog = process.env.FAKE_ACP_FORK_LOG;
-		if (forkLog) {
+		const startLog = process.env.FAKE_ACP_FORK_START_LOG;
+		if (startLog) {
 			try {
-				appendFileSync(forkLog, `${JSON.stringify({ sourceId, sessionId })}\n`);
+				appendFileSync(startLog, `${sourceId}\n`);
 			} catch {
 				// A test aid: a bad path must not change what this fake answers on the protocol.
 			}
 		}
-		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+		const finish = () => {
+			const sessionId = randomUUID();
+			sessions.set(sessionId, sessionState("fork"));
+			const forkLog = process.env.FAKE_ACP_FORK_LOG;
+			if (forkLog) {
+				try {
+					appendFileSync(forkLog, `${JSON.stringify({ sourceId, sessionId })}\n`);
+				} catch {
+					// A test aid: a bad path must not change what this fake answers on the protocol.
+				}
+			}
+			send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+		};
+		const delay = Number(process.env.FAKE_ACP_FORK_DELAY_MS ?? "0");
+		if (Number.isFinite(delay) && delay > 0) setTimeout(finish, delay);
+		else finish();
 		return;
 	}
 
