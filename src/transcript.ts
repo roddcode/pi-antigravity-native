@@ -13,16 +13,23 @@ import {
 	type AssistantMessage,
 	type ImageContent,
 	type Message,
+	type SystemMessage,
 	type TextContent,
 	type ToolResultMessage,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
+import { jsonSafe, renderToolSection, safeJson, TOOL_TAG, type ToolDef } from "./tool-protocol.ts";
 import type { AcpContentBlock } from "./acp/types.ts";
-import { jsonSafe, safeJson, TOOL_TAG, type ToolDef } from "./tool-protocol.ts";
 
 export interface SplitContext {
+	/** Effective current system prompt (all system messages folded) — used for fresh sessions. */
 	systemPrompt: string;
+	/** Effective current tool declarations — used for fresh sessions and tool-name recognition. */
 	tools: ToolDef[];
+	/** Leading system prompt before the first non-system message — anchors hashChain[0] so mid-conversation deltas keep the warm session cache. */
+	initialSystemPrompt: string;
+	/** Leading tool declarations before the first non-system message — anchors hashChain[0]. */
+	initialTools: ToolDef[];
 	history: Message[];
 	latest: Message[];
 }
@@ -37,6 +44,9 @@ export interface HashParts {
 	tools: string;
 	model: string;
 	thought: string;
+	/** Revision of the bridge's static tool-protocol text (`PROTOCOL_REVISION`). A pooled or resumed agy session holds the
+	 *  protocol it was started with and is never sent it again, so a protocol change must start sessions afresh (0.5.18). */
+	protocol: string;
 }
 
 const HISTORY_HEADING = "# Conversation so far (replayed by pi)";
@@ -62,10 +72,21 @@ function isDeadAssistant(message: Message): boolean {
 /**
  * Split pi's message list into the prompt/tool state, the replayable history
  * (up to and including the last usable assistant message) and the trailing
- * input that becomes the next prompt. System messages never reach either half:
- * their effect is already folded into `systemPrompt` and `tools`.
+ * input that becomes the next prompt. Leading system messages anchor
+ * `initialSystemPrompt`/`initialTools` for hash-chain stability; mid-conversation
+ * system deltas stay in place so a reused agy session can receive them inline
+ * without breaking the backend prompt cache.
  */
 export function splitContext(messages: readonly Message[]): SplitContext {
+	let leadingEnd = 0;
+	while (leadingEnd < messages.length && messages[leadingEnd]?.role === "system") leadingEnd += 1;
+	const leading = messages.slice(0, leadingEnd);
+	const initialSystemPrompt = getCurrentSystemPrompt(leading);
+	const initialTools = getCurrentTools(leading).map((tool) => ({
+		name: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+	}));
 	const systemPrompt = getCurrentSystemPrompt(messages);
 	const tools = getCurrentTools(messages).map((tool) => ({
 		name: tool.name,
@@ -73,10 +94,9 @@ export function splitContext(messages: readonly Message[]): SplitContext {
 		parameters: tool.parameters,
 	}));
 
-	const nonSystem = messages.filter((message) => message.role !== "system");
 	// An assistant turn that failed before producing content carries nothing to
 	// replay: it must not move the split point and must not reach either half.
-	const usable = nonSystem.filter((message) => !isDeadAssistant(message));
+	const usable = messages.slice(leadingEnd).filter((message) => !isDeadAssistant(message));
 	let splitAt = -1;
 	for (let index = usable.length - 1; index >= 0; index -= 1) {
 		if (usable[index]?.role === "assistant") {
@@ -85,10 +105,12 @@ export function splitContext(messages: readonly Message[]): SplitContext {
 		}
 	}
 
-	if (splitAt < 0) return { systemPrompt, tools, history: [], latest: usable };
+	if (splitAt < 0) return { systemPrompt, tools, initialSystemPrompt, initialTools, history: [], latest: usable };
 	return {
 		systemPrompt,
 		tools,
+		initialSystemPrompt,
+		initialTools,
 		history: usable.slice(0, splitAt + 1),
 		latest: usable.slice(splitAt + 1),
 	};
@@ -180,12 +202,51 @@ export function serializeHistory(history: readonly Message[]): string {
 	return [HISTORY_HEADING, ...blocks].join("\n\n");
 }
 
+function renderSystemDelta(message: SystemMessage): string {
+	const parts: string[] = [];
+	const text =
+		typeof message.content === "string"
+			? message.content.trim()
+			: message.content
+					.map((block) => (block.type === "text" ? block.text.trim() : IMAGE_OMITTED))
+					.filter(Boolean)
+					.join("\n");
+	if (text) parts.push(text);
+	if (message.sections) {
+		for (const [name, value] of Object.entries(message.sections)) {
+			if (value === null) parts.push(`- System section "${name}" removed.`);
+			else if (value.trim()) parts.push(`### System section "${name}" (updated)\n${value.trim()}`);
+		}
+	}
+	if (message.toolsRemoved && message.toolsRemoved.length > 0) {
+		parts.push(`Removed pi tools (no longer available): ${message.toolsRemoved.map((tool) => tool.name).join(", ")}`);
+	}
+	if (message.toolsAdded && message.toolsAdded.length > 0) {
+		parts.push(
+			[
+				"Added/updated pi tools (available via <pi_tool_call>):",
+				"",
+				message.toolsAdded
+					.map((tool) => renderToolSection({ name: tool.name, description: tool.description, parameters: tool.parameters }))
+					.join("\n\n"),
+			].join("\n"),
+		);
+	}
+	return parts.length > 0 ? `# System update (pi)\n\n${parts.join("\n\n")}` : "";
+}
+
 /**
  * Render the trailing input as the prompt. A plain user message contributes its
  * text without a header; tool results keep their protocol form. Images are
  * numbered in order of appearance and returned separately as ACP image blocks.
+ * When `includeSystemDeltas` is true (reused sessions), mid-conversation system
+ * messages are rendered inline as compact updates; fresh sessions already fold
+ * them into the top-level instructions.
  */
-export function serializeLatest(latest: readonly Message[]): SerializedLatest {
+export function serializeLatest(
+	latest: readonly Message[],
+	options: { includeSystemDeltas?: boolean } = {},
+): SerializedLatest {
 	const images: ImageContent[] = [];
 	const marker: ImageMarker = (image) => {
 		images.push(image);
@@ -196,6 +257,7 @@ export function serializeLatest(latest: readonly Message[]): SerializedLatest {
 		if (message.role === "user") blocks.push(renderUserContent(message.content, marker));
 		else if (message.role === "assistant") blocks.push(renderAssistant(message, marker));
 		else if (message.role === "toolResult") blocks.push(renderToolResult(message, marker));
+		else if (message.role === "system" && options.includeSystemDeltas) blocks.push(renderSystemDelta(message));
 	}
 	return { text: blocks.filter((block) => block !== "").join("\n\n"), images };
 }
@@ -265,7 +327,19 @@ export function canonicalMessage(message: Message): string {
 		});
 	}
 	const systemContent = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
-	return stableJson({ r: "system", c: canonicalContent(systemContent) });
+	const payload: Record<string, unknown> = { r: "system", c: canonicalContent(systemContent) };
+	if (message.sections && Object.keys(message.sections).length > 0) payload.sections = message.sections;
+	if (message.toolsAdded && message.toolsAdded.length > 0) {
+		payload.toolsAdded = message.toolsAdded.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			parameters: tool.parameters,
+		}));
+	}
+	if (message.toolsRemoved && message.toolsRemoved.length > 0) {
+		payload.toolsRemoved = message.toolsRemoved.map((tool) => tool.name);
+	}
+	return stableJson(payload);
 }
 
 /**
@@ -274,19 +348,12 @@ export function canonicalMessage(message: Message): string {
  * reused while its chain is a strict prefix of the new one.
  */
 export function hashChain(parts: HashParts, messages: readonly Message[]): string[] {
-	const chain: string[] = [sha256(JSON.stringify([parts.system, parts.tools, parts.model, parts.thought]))];
+	const chain: string[] = [sha256(JSON.stringify([parts.system, parts.tools, parts.model, parts.thought, parts.protocol]))];
 	for (const message of messages) {
 		const previous = chain[chain.length - 1] ?? "";
 		chain.push(sha256(`${previous}\n${canonicalMessage(message)}`));
 	}
 	return chain;
-}
-
-/** Digest of the ACP prompt this module's caller built out of pi's transcript. The prompt is what agy adds to its
- *  conversation, so a caller hook that changes it makes that conversation hold something other than the hash chain it is
- *  reused under (see stream.ts). Array identity is irrelevant: equal content gives the same digest. */
-export function hashPrompt(prompt: readonly AcpContentBlock[]): string {
-	return sha256(stableJson(prompt));
 }
 
 /** True when `next` extends `prev` without rewriting any earlier link. */
@@ -296,4 +363,11 @@ export function isLinearContinuation(prev: readonly string[], next: readonly str
 		if (prev[index] !== next[index]) return false;
 	}
 	return true;
+}
+
+/** Digest of the ACP prompt this module's caller built out of pi's transcript. The prompt is what agy adds to its
+ *  conversation, so a caller hook that changes it makes that conversation hold something other than the hash chain it is
+ *  reused under (see stream.ts). Array identity is irrelevant: equal content gives the same digest. */
+export function hashPrompt(prompt: readonly AcpContentBlock[]): string {
+	return sha256(stableJson(prompt));
 }

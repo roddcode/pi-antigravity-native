@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { JsonRpcSession } from "./jsonrpc.ts";
 import { terminateProcessTree, trackSpawnedIdentity } from "./process-tree.ts";
 import type {
+	AcpConfigOption,
 	AcpContentBlock,
 	AcpInitializeResult,
 	AcpNewSessionResult,
@@ -102,6 +103,8 @@ export class AcpProcess {
 	#listeners = new Map<string, UpdateListener>();
 	/** Ordered updates seen for a session whose listener is not attached yet (setup response + notifications in one chunk). */
 	#pending = new Map<string, AcpUpdate[]>();
+	/** Sessions whose session/close was requested; late updates for them are ignored instead of buffered forever. */
+	#closedSessions = new Set<string>();
 	#stderrTail = "";
 	#exit: ExitInfo | undefined;
 	#lastError: string | undefined;
@@ -209,9 +212,10 @@ export class AcpProcess {
 	}
 
 	/** A setup result (`session/new`, `session/resume`, `session/fork`) and the notifications that follow it can arrive in
-	 *  one read chunk, before the caller has the session id to attach a listener. Keep a bounded, ordered tail per
-	 *  session so `listen` flushes those updates instead of dropping them. */
+	 *  one read chunk, before the caller has the session id to attach a listener. Keep the first bounded updates per
+	 *  session (later ones are dropped) so `listen` flushes those updates instead of dropping them. */
 	#buffer(sessionId: string, update: AcpUpdate): void {
+		if (this.#closedSessions.has(sessionId)) return;
 		let queued = this.#pending.get(sessionId);
 		if (!queued) {
 			if (this.#pending.size >= MAX_PENDING_SESSIONS) return;
@@ -282,13 +286,17 @@ export class AcpProcess {
 		return result;
 	}
 
-	async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
-		await this.#rpc.request("session/set_config_option", { sessionId, configId, value });
+	async setConfigOption(sessionId: string, configId: string, value: string): Promise<AcpConfigOption[] | undefined> {
+		const result = (await this.#rpc.request("session/set_config_option", { sessionId, configId, value })) as
+			| { configOptions?: AcpConfigOption[] }
+			| undefined;
+		return Array.isArray(result?.configOptions) ? result.configOptions : undefined;
 	}
 
 	/** Route this session's `session/update` notifications to `listener` until the returned disposer is called. */
 	listen(sessionId: string, listener: UpdateListener): () => void {
 		this.#listeners.set(sessionId, listener);
+		this.#closedSessions.delete(sessionId);
 		const queued = this.#pending.get(sessionId);
 		if (queued) {
 			this.#pending.delete(sessionId);
@@ -313,11 +321,15 @@ export class AcpProcess {
 	async closeSession(sessionId: string): Promise<void> {
 		this.#listeners.delete(sessionId);
 		this.#pending.delete(sessionId);
+		this.#closedSessions.add(sessionId);
+		if (this.#closedSessions.size > 256) this.#closedSessions.delete(this.#closedSessions.values().next().value as string);
 		try {
 			await this.#rpc.request("session/close", { sessionId });
 		} catch (error) {
 			// session/close is optional (capability); a dead process also lands here.
 			this.#lastError = `session/close: ${error instanceof Error ? error.message : String(error)}`;
+		} finally {
+			this.#pending.delete(sessionId);
 		}
 	}
 
@@ -326,6 +338,7 @@ export class AcpProcess {
 		this.#rpc.abortAll("pi-agy-bridge disposed the agy process");
 		this.#listeners.clear();
 		this.#pending.clear();
+		this.#closedSessions.clear();
 		try {
 			if (this.alive) await terminateProcessTree(this.child, { posixGroup: true });
 		} finally {

@@ -28,10 +28,12 @@ import {
 	agyErrorDiagnostic,
 	backendFailedError,
 	emptyError,
+	executorNoticeError,
 	exhaustedError,
 	exitedError,
+	isBilledAgyNotice,
+	isExecutorNotice,
 	looksLikeNotice,
-	namesAgyFailure,
 	noticeError,
 	normalizeAgyError,
 	parseApiRetryNotice,
@@ -39,9 +41,11 @@ import {
 	type ApiRetryNotice,
 } from "./errors.ts";
 import { thoughtLevelFor } from "./model-catalog.ts";
+import { diagnoseStall } from "./stall-diagnosis.ts";
+import { SystemMessageFilter } from "./system-message.ts";
 import type { AgyRuntime } from "./runtime.ts";
 import type { Lease, LeaseOutcome, SessionPool, SessionRequest } from "./session-pool.ts";
-import { makeToolCallId, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
+import { makeToolCallId, PROTOCOL_REVISION, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
 import { hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
 import { mapNativeCall } from "./native-tools.ts";
 
@@ -54,7 +58,12 @@ const CONTEXT_SAFETY_RATIO = 0.15;
 const MIN_OUTPUT_RESERVE = 32_768;
 /** Sent once when a model ended with reasoning or whitespace only. */
 const RECOVERY_TEXT =
-	"Your previous response contained no visible answer. Complete the user's request now with normal answer text, or use the pi tool-call protocol if a tool is required. Do not return only reasoning or whitespace.";
+	"Your previous response contained no visible answer. Complete the user's request now with normal answer text, or, if a tool is required, write the pi tool-call block in your visible reply (not in your reasoning). Do not return only reasoning or whitespace.";
+/** Sent once after a phantom completion: a reply right after a tool result that made no tool call yet spent tens of
+ *  thousands of tokens on hidden reasoning. Recorded 2026-12-17 (gemini-4-neon, 62,942 output tokens, one LLM step):
+ *  the reply reported work no tool ever performed. */
+const PHANTOM_TEXT =
+	"Harness check: your previous reply ended without a <pi_tool_call> block, so pi ran no tool while you wrote it. Anything that reply describes as done (files written, commands run, records changed, results submitted or verified) that is not shown by a <pi_tool_result> you actually received did not happen. If the task still needs tool work, including a required final tool such as StructuredOutput, write the next <pi_tool_call> block now in your visible reply. If it is genuinely complete, give a short final answer that cites only results from <pi_tool_result> blocks you received.";
 
 function estimateTranscriptTokens(messages: TranscriptContext["messages"]): number {
 	return messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
@@ -82,7 +91,13 @@ function assertContextWindow(model: Model<any>, context: TranscriptContext, opti
 }
 
 /** Split without losing a codepoint or exceeding agy's per-block byte budget. */
-function chunkUtf8(text: string): string[] {
+/** Replace unpaired UTF-16 surrogates (which can break upstream JSON validators) without touching valid astral pairs. */
+function sanitizeSurrogates(text: string): string {
+	return text.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+}
+
+function chunkUtf8(raw: string): string[] {
+	const text = sanitizeSurrogates(raw);
 	const chunks: string[] = [];
 	let start = 0;
 	let bytes = 0;
@@ -172,6 +187,10 @@ class Translator {
 	readonly nativeCalls: string[] = [];
 	/** agy's latest "⚠ API error (attempt N)" notice. Never shown as model text. */
 	retryNotice: ApiRetryNotice | undefined;
+	/** Starting content index of the latest recovery attempt, for visible-text checks. */
+	turnStart = 0;
+	/** Removes agy's injected <SYSTEM_MESSAGE> notifications when the model echoes them as answer text. */
+	#systemMessages = new SystemMessageFilter();
 
 	constructor(stream: AssistantMessageEventStream, output: AssistantMessage, parseTools = true) {
 		this.#stream = stream;
@@ -188,7 +207,10 @@ class Translator {
 	 *  so new blocks append at fresh content indexes instead of reusing already-emitted ones (e.g. `contentIndex: 0`). */
 	reset(): void {
 		this.#close();
+		this.producedOutput = false;
+		this.turnStart = this.#output.content.length;
 		this.#parser = new ToolCallStreamParser();
+		this.#systemMessages = new SystemMessageFilter();
 		this.retryNotice = undefined;
 		this.#inFence = false;
 		this.#atLineStart = true;
@@ -230,14 +252,25 @@ class Translator {
 		this.#track(chunk);
 		// After its last retry agy sends one more line, "⚠ <the same error>", and ends the turn. Not model text either.
 		if (this.retryNotice && !this.producedOutput && /^\s*\u26A0/u.test(chunk) && chunk.includes(this.retryNotice.detail.slice(0, 40))) {
+			this.#track(chunk);
 			return false;
 		}
 		if (!this.#parseTools) {
-			this.#delta("text", chunk);
+			this.#answer(chunk);
 			return false;
 		}
 		this.#apply(this.#parser.push(chunk));
 		return this.toolCalled;
+	}
+
+	/** Answer text (never tool-call arguments) shown after the <SYSTEM_MESSAGE> echo filter. */
+	#answer(text: string): void {
+		this.#delta("text", this.#systemMessages.push(text));
+	}
+
+	/** Show what the echo filter still holds: the answer text ends here (turn end or a tool call). */
+	#flushAnswer(): void {
+		this.#delta("text", this.#systemMessages.flush());
 	}
 
 	/** agy sent a native `tool_call`. With the default agent (0.5.0) agy still lists its built-in tools, and models
@@ -245,7 +278,15 @@ class Translator {
 	 *  settings; every permission request is rejected); the call becomes the matching pi tool call instead, so pi runs
 	 *  it with its own approvals. Returns true when it became a pi tool call. */
 	nativeCall(update: AcpUpdate): boolean {
-		const raw = typeof update.name === "string" ? update.name : typeof update.title === "string" ? update.title : "";
+		const metaTool = (update._meta as { antigravity?: { toolName?: unknown } } | undefined)?.antigravity?.toolName;
+		const raw =
+			typeof update.name === "string"
+				? update.name
+				: typeof metaTool === "string"
+					? metaTool
+					: typeof update.title === "string"
+						? update.title
+						: "";
 		const name = raw.replace(/^(?:functions|default_api|tools)\./, "");
 		this.nativeCalls.push(name || "?");
 		if (this.toolCalled || !this.#parseTools || !name) return false;
@@ -253,22 +294,29 @@ class Translator {
 		if (!mapped) return false;
 		// Text the model wrote before the call stays, including what the parser still held for lookahead; a half-written
 		// <pi_tool_call> block (a tool-call event from the flush) is dropped.
-		for (const event of this.#parser.end()) if (event.type === "text") this.#delta("text", event.text);
+		for (const event of this.#parser.end()) if (event.type === "text") this.#answer(event.text);
+		this.#flushAnswer();
 		this.#parser = new ToolCallStreamParser();
 		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
 		this.#toolCall({ id: acpToolCallId ?? makeToolCallId(), name: mapped.name, arguments: mapped.arguments, raw: "" });
 		return true;
 	}
 
+	/** Bridge-authored text (never parsed for tool calls), shown as part of the answer. */
+	note(text: string): void {
+		if (!this.toolCalled) this.#delta("text", text);
+	}
+
 	finish(): void {
 		if (this.#parseTools && !this.toolCalled) this.#apply(this.#parser.end());
+		if (!this.toolCalled) this.#flushAnswer();
 		this.#close();
 	}
 
 	#apply(events: ProtocolEvent[]): void {
 		for (const event of events) {
 			if (this.toolCalled) return; // anything after the first tool call is discarded
-			if (event.type === "text") this.#delta("text", event.text);
+			if (event.type === "text") this.#answer(event.text);
 			else this.#toolCall(event.call);
 		}
 	}
@@ -312,12 +360,24 @@ class Translator {
 
 	#toolCall(call: ParsedToolCall): void {
 		this.#close();
+		// If the model emitted an agy built-in tool name inside <pi_tool_call> (e.g. read_file / run_command),
+		// transparently map it to the advertised pi counterpart instead of failing with "Tool not found".
+		let resolvedName = call.name;
+		let resolvedArgs: Record<string, unknown> = call.arguments;
+		if (this.toolNames.size > 0 && !this.toolNames.has(call.name) && !call.argumentsError) {
+			const clean = call.name.replace(/^(?:functions|default_api|tools)\./, "");
+			const mapped = mapNativeCall(clean, call.arguments, this.toolNames, this.workDir);
+			if (mapped) {
+				resolvedName = mapped.name;
+				resolvedArgs = mapped.arguments;
+			}
+		}
 		const toolCall: ToolCall = {
 			type: "toolCall",
 			id: call.id,
-			name: call.name,
+			name: resolvedName,
 			// Round-trip through JSON so the value is a plain JSON object whatever the parser produced.
-			arguments: JSON.parse(JSON.stringify(call.arguments)),
+			arguments: JSON.parse(JSON.stringify(resolvedArgs)),
 			...(call.argumentsError ? { argumentsError: call.argumentsError } : {}),
 		};
 		const index = this.#output.content.length;
@@ -341,8 +401,38 @@ interface TurnResult {
 	backend?: { attempts: number; detail: string };
 	/** The prompt did not settle within the grace period after a cancel. */
 	wedged: boolean;
+	/** Conversation step count before this prompt, for post-turn terminal failure checks. */
+	fromStep?: number;
+	/** Latest positive single-step context occupancy from ACP `usage_update.used`. */
+	contextUsed?: number;
 	/** A caller hook (onResponse / onProviderStreamEvent) threw; the turn was cancelled because of it. */
 	hookError?: unknown;
+	/** With cancelReason "stall": what is needed to read agy's own records of the silent turn. */
+	stall?: { startedAt: number; stalledAt: number; fromStep: number | undefined; shared: boolean; replyMs?: number };
+}
+
+/** The silence guard's error, with what agy's conversation store and server log say it was doing. Never throws. */
+async function stallError(runtime: AgyRuntime, lease: Lease, turn: TurnResult): Promise<AgyError> {
+	const info = turn.stall;
+	if (!info) return stalledError(runtime.config.silenceMs);
+	try {
+		const diagnosis = await diagnoseStall({
+			geminiDir: lease.geminiDir,
+			acpSessionId: lease.acpSessionId,
+			fromStep: info.fromStep,
+			startedAt: info.startedAt,
+			stalledAt: info.stalledAt,
+			pid: lease.process.child.pid,
+			logFile: runtime.logFileOf(lease.process),
+			exclusive: !info.shared,
+			replyMs: info.replyMs,
+		});
+		runtime.trace(diagnosis.trace);
+		return stalledError(runtime.config.silenceMs, diagnosis.suffix);
+	} catch (error) {
+		runtime.trace(`stall-diagnosis: failed (${error instanceof Error ? error.message : String(error)})`);
+		return stalledError(runtime.config.silenceMs);
+	}
 }
 
 function updateText(update: AcpUpdate): string {
@@ -355,8 +445,11 @@ function stopFromResult(reason: string | undefined, hasToolCall: boolean): { sto
 		case "end_turn":
 			return { stop: "stop" };
 		case "max_tokens":
-		case "max_turn_requests":
 			return { stop: "length" };
+		case "max_turn_requests":
+			// Internal agy agent-loop step cap, not context/output exhaustion: report as a retryable backend error
+			// instead of "length" so Pi's isRecoverableLength does not trigger spurious compaction.
+			return { stop: "error", error: "agy backend unavailable: Antigravity hit its internal max_turn_requests limit (transient server error); retry" };
 		case "refusal":
 			return { stop: "error", error: "agy: the model refused to complete the request" };
 		case "cancelled":
@@ -545,10 +638,17 @@ async function run(
 
 		const split = splitContext(context.messages);
 		translator.toolNames = new Set(split.tools.map((tool) => tool.name));
+		const allowTools = split.tools.length > 0;
 		const thought = thoughtLevelFor(model, options?.reasoning);
 		if (thought) output.providerThinkingLevel = thought;
 		const messages = [...split.history, ...split.latest];
-		const parts = { system: split.systemPrompt, tools: safeJson(split.tools), model: model.id, thought: thought ?? "" };
+		const parts = {
+			system: split.initialSystemPrompt,
+			tools: safeJson(split.initialTools),
+			model: model.id,
+			thought: thought ?? "",
+			protocol: PROTOCOL_REVISION,
+		};
 		const chain = hashChain(parts, messages);
 		const piSessionId = options?.cacheRetention === "none" ? undefined : options?.sessionId;
 		const systemText = [split.systemPrompt.trim(), renderToolProtocol(split.tools)].filter(Boolean).join("\n\n");
@@ -614,49 +714,104 @@ async function run(
 		// would silently discard work that the model already emitted.
 		translator.finish();
 
-		// A model can spend its output on reasoning and then end with only whitespace (recorded on agy 1.5.17 after a
-		// tool result: 1,693 output tokens, visible text "\n"). That is not an answer, but the session is still usable:
-		// ask it once for the missing visible response instead of failing the whole pi turn. Truly empty replies keep the
-		// existing error/fallback behavior, and a second whitespace-only reply is not retried again.
+		// A terminal backend failure can be recorded and returned as an empty end_turn before the poll runs; check once
+		// after the turn, scoped to its first step, so the established quota/backend error reaches fallback chains.
+		const currentLease = lease;
+		if (!currentLease) throw new AgyError("other", "agy is unavailable: no session lease");
+		const throwTerminalBackendFailure = async (): Promise<void> => {
+			if (
+				translator.producedOutput ||
+				translator.toolCalled ||
+				output.content.length > translator.turnStart ||
+				(turn.result?.usage?.outputTokens ?? 0) > 0 ||
+				turn.cancelReason !== undefined ||
+				turn.result?.stopReason !== "end_turn" ||
+				turn.fromStep === undefined ||
+				!currentLease.geminiDir
+			) {
+				return;
+			}
+			const attempts = await readBackendAttempts(currentLease.geminiDir, currentLease.acpSessionId, turn.fromStep);
+			if (!attempts || attempts.length === 0) return;
+			const last = attempts[attempts.length - 1] as BackendAttempt;
+			replayUsages.push(turn.result?.usage);
+			output.content = [];
+			throw backendFailedError(attempts.length, last.detail, `${model.id}, ${currentLease.reused ? "continued session" : "fresh session"}`);
+		};
+		await throwTerminalBackendFailure();
+
+		// A model can spend its output on reasoning and then end with only whitespace. Ask it once for the missing
+		// visible response in the same session instead of failing the whole pi turn; truly empty replies keep the error.
 		const unfinishedAnswer =
 			!translator.producedOutput &&
 			!translator.toolCalled &&
 			turn.cancelReason === undefined &&
 			turn.result?.stopReason === "end_turn" &&
-			(output.content.length > 0 || (turn.result.usage?.outputTokens ?? 0) > 0);
-		if (unfinishedAnswer) {
-			runtime.trace(`turn: model=${model.id} ended with reasoning or whitespace but no visible answer; retrying once`);
+			(output.content.length > translator.turnStart || (turn.result?.usage?.outputTokens ?? 0) > 0);
+		const recover = async (text: string): Promise<void> => {
 			replayUsages.push(turn.result?.usage);
 			translator.reset();
 			const remaining = left();
-			promptChars = RECOVERY_TEXT.length;
-			turn = await runTurn(
-				runtime,
-				model,
-				options,
-				lease,
-				[
-					{
-						type: "text",
-						text: RECOVERY_TEXT,
-					},
-				],
-				translator,
-				remaining,
+			promptChars = text.length;
+			turn = await runTurn(runtime, model, options, currentLease, [{ type: "text", text }], translator, remaining);
+		};
+		// A phantom completion: right after a tool result, a visible answer with no tool call and a large hidden reasoning
+		// budget. It still is an answer, so it is kept and flagged, and the model is asked once to continue with real calls.
+		const hidden = hiddenOutputTokens(turn.result?.usage, output, translator.turnStart);
+		const phantom =
+			!unfinishedAnswer &&
+			allowTools &&
+			runtime.config.phantomTokens > 0 &&
+			hidden >= runtime.config.phantomTokens &&
+			translator.producedOutput &&
+			!translator.toolCalled &&
+			translator.nativeCalls.length === 0 &&
+			turn.cancelReason === undefined &&
+			turn.result?.stopReason === "end_turn" &&
+			split.latest.at(-1)?.role === "toolResult" &&
+			!/^\s*\u26A0/u.test(visibleText(output, translator.turnStart));
+		if (unfinishedAnswer) {
+			runtime.trace(`turn: model=${model.id} ended with reasoning or whitespace but no visible answer; retrying once`);
+			await recover(RECOVERY_TEXT);
+		} else if (phantom) {
+			runtime.trace(
+				`turn: model=${model.id} phantom completion: no tool call after a tool result, ~${hidden} hidden output tokens (PI_AGY_PHANTOM_TOKENS=${runtime.config.phantomTokens}); nudging once`,
 			);
+			translator.note(
+				`\n\n> \u26A0 pi-agy-bridge: no tool ran while the reply above was written (no tool call, ~${hidden} hidden reasoning tokens). Treat anything it reports as done as not performed unless a tool result above shows it. The model was asked once to continue with real tool calls.\n\n`,
+			);
+			await recover(PHANTOM_TEXT);
 		}
 		translator.finish();
+		await throwTerminalBackendFailure();
 
 		if (turn.result) {
 			const finalUsage = turn.result.usage;
 			mapUsage(model, mergeUsage([...replayUsages, finalUsage]), output.usage);
-			if (replayUsages.some((usage) => usage !== undefined) && output.usage.totalTokens > 0) {
-				// The breakdown and cost are billable totals. Pi reads totalTokens as a single context size,
-				// so don't count the same growing prefix once per replay or recovery request.
-				const finalPromptTokens = (finalUsage?.inputTokens ?? 0) + (finalUsage?.cachedReadTokens ?? 0) + (finalUsage?.cachedWriteTokens ?? 0);
+			const finalPromptTokens = (finalUsage?.inputTokens ?? 0) + (finalUsage?.cachedReadTokens ?? 0) + (finalUsage?.cachedWriteTokens ?? 0);
+			const finalTurnTotal = finalPromptTokens + (finalUsage?.outputTokens ?? 0);
+			const hasSingleStepOccupancy = turn.contextUsed !== undefined && turn.contextUsed > 0 && output.usage.totalTokens > 0;
+			const hasReplayParts = replayUsages.some((usage) => usage !== undefined) && output.usage.totalTokens > 0;
+			if (hasSingleStepOccupancy) {
+				output.usage.totalTokens = finalTurnTotal > 0 ? Math.min(turn.contextUsed as number, finalTurnTotal) : (turn.contextUsed as number);
+			} else if (hasReplayParts) {
+				// The breakdown and cost are billable totals. Pi reads totalTokens as a single context size, so don't
+				// count the same growing prefix once per replay or recovery request.
 				output.usage.totalTokens = finalPromptTokens > 0
-					? finalPromptTokens + (finalUsage?.outputTokens ?? 0)
+					? finalTurnTotal
 					: estimateTranscriptTokens(context.messages) + estimateMessageTokens(output);
+			}
+			// Avoid tripping Pi's silent-overflow check on multi-step/replay sums while preserving billed cost.
+			const observed = runtime.observedWindows.get(model.id);
+			const window = model.contextWindow > 0 && observed && observed > 0 ? Math.min(model.contextWindow, observed) : (model.contextWindow || observed || 0);
+			const summedInputAndCache = output.usage.input + output.usage.cacheRead;
+			if ((hasSingleStepOccupancy || hasReplayParts) && window > 0 && summedInputAndCache > window && output.usage.totalTokens > 0 && output.usage.totalTokens <= window) {
+				const stepOutput = finalUsage?.outputTokens ?? 0;
+				const targetPrompt = stepOutput < output.usage.totalTokens ? Math.min(window, output.usage.totalTokens - stepOutput) : Math.min(window, output.usage.totalTokens);
+				const ratio = targetPrompt / summedInputAndCache;
+				const scaledCacheRead = Math.min(targetPrompt, Math.round(output.usage.cacheRead * ratio));
+				output.usage.cacheRead = scaledCacheRead;
+				output.usage.input = Math.max(0, targetPrompt - scaledCacheRead);
 			}
 		}
 		output.rawStopReason = turn.result?.stopReason;
@@ -678,8 +833,9 @@ async function run(
 			throw backendFailedError(turn.backend?.attempts ?? 0, turn.backend?.detail ?? "unknown", `${model.id}, ${lease.reused ? "continued session" : "fresh session"}`);
 		}
 		if (turn.cancelReason === "stall") {
+			const error = await stallError(runtime, lease, turn);
 			if (turn.wedged) await runtime.pool.killProcess(lease.process, "stalled and ignored cancel");
-			throw stalledError(runtime.config.silenceMs);
+			throw error;
 		}
 		if (turn.cancelReason === "timeout") {
 			if (turn.wedged) await runtime.pool.killProcess(lease.process, "timed out and ignored cancel");
@@ -704,11 +860,12 @@ async function run(
 		const reported = turn.result?.usage;
 		const zeroTokens = reported !== undefined && (reported.inputTokens ?? 0) === 0 && (reported.outputTokens ?? 0) === 0;
 		if (!translator.toolCalled && turn.result?.stopReason === "end_turn") {
-			const reply = visibleText(output);
-			const leadingWarning = /^\s*[\u26A0\u2757\u26D4\uD83D\uDEAB]/u.test(reply);
-			// A billed answer that merely starts with a warning sign ("⚠️ Back up your files first.") is an answer: only
-			// one that also names a quota, sign-in or context failure is agy's notice.
-			const billedNotice = leadingWarning && namesAgyFailure(reply);
+			const reply = visibleText(output, translator.turnStart);
+			const billedNotice = isBilledAgyNotice(reply);
+			if (isExecutorNotice(reply)) {
+				output.content = [];
+				throw executorNoticeError(reply);
+			}
 			if ((reported === undefined || zeroTokens || billedNotice) && reply.trim() && (zeroTokens || looksLikeNotice(reply))) {
 				output.content = [];
 				throw noticeError(reply);
@@ -771,9 +928,17 @@ async function run(
 }
 
 
+/** Output tokens the reply spent beyond what it showed (~4 characters per token of thinking and answer text). */
+function hiddenOutputTokens(usage: AcpUsage | undefined, message: AssistantMessage, from = 0): number {
+	const shown = message.content
+		.slice(from)
+		.reduce((chars, block) => chars + (block.type === "text" ? block.text.length : block.type === "thinking" ? block.thinking.length : 0), 0);
+	return Math.max(0, (usage?.outputTokens ?? 0) - Math.ceil(shown / 4));
+}
+
 /** The text blocks of a message, joined. */
-function visibleText(message: AssistantMessage): string {
-	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+function visibleText(message: AssistantMessage, from = 0): string {
+	return message.content.slice(from).map((block) => (block.type === "text" ? block.text : "")).join("");
 }
 
 /** pool.acquire(), but give up as soon as the caller aborts or the request's own budget runs out, instead of waiting out
@@ -836,7 +1001,7 @@ function buildPrompt(
 	inlineSystem?: string,
 ): AcpContentBlock[] {
 	const features = runtime.features;
-	const latest = serializeLatest(split.latest);
+	const latest = serializeLatest(split.latest, { includeSystemDeltas: reused });
 	const latestText = latest.text.trim() ? latest.text : "(continue)";
 	const blocks: AcpContentBlock[] = [];
 	let history = !reused && split.history.length > 0 ? serializeHistory(split.history) : "";
@@ -904,6 +1069,24 @@ async function runTurn(
 	let firstUpdateAt: number | undefined;
 	let lastUpdateAt: number | undefined;
 	let lastUpdateKind = "none";
+	let contextUsed: number | undefined;
+	// First and last answer-text chunk (not thought or usage updates): how long the visible answer streamed.
+	let firstTextAt: number | undefined;
+	let lastTextAt: number | undefined;
+	/** Step count before the prompt (set once read) and whether another session of this process ran meanwhile. */
+	let stallFromStep: number | undefined;
+	const leasesAtStart = runtime.pool.leaseCount(proc);
+	let shared = runtime.pool.otherBusy(proc, acpSessionId);
+	const sampleShared = (): boolean =>
+		(shared ||= runtime.pool.otherBusy(proc, acpSessionId) || runtime.pool.leaseCount(proc) !== leasesAtStart);
+	let stalledAt: number | undefined;
+	const stallInfo = () => ({
+		startedAt,
+		stalledAt: stalledAt ?? Date.now(),
+		fromStep: stallFromStep,
+		shared: sampleShared(),
+		replyMs: firstTextAt !== undefined && lastTextAt !== undefined ? lastTextAt - firstTextAt : undefined,
+	});
 	let expire: () => void = () => undefined;
 	const graceExpired = new Promise<"grace">((resolve) => {
 		expire = () => resolve("grace");
@@ -920,8 +1103,10 @@ async function runTurn(
 		cancelReason = reason;
 		if (reason === "stall" || reason === "timeout") {
 			const now = Date.now();
+			if (reason === "stall") stalledAt = now;
+			sampleShared();
 			runtime.trace(
-				`turn: ${reason} model=${model.id} after ${now - startedAt}ms; updates=${updates} first=${firstUpdateAt === undefined ? "none" : `${firstUpdateAt - startedAt}ms`} last=${lastUpdateKind}${lastUpdateAt === undefined ? "" : ` ${now - lastUpdateAt}ms ago`} text=${translator.producedOutput}`,
+				`turn: ${reason} model=${model.id} session=${acpSessionId} agyPid=${proc.child.pid ?? "?"} fromStep=${stallFromStep ?? "?"} shared=${shared} after ${now - startedAt}ms; updates=${updates} first=${firstUpdateAt === undefined ? "none" : `${firstUpdateAt - startedAt}ms`} last=${lastUpdateKind}${lastUpdateAt === undefined ? "" : ` ${now - lastUpdateAt}ms ago`} text=${translator.producedOutput}`,
 			);
 		}
 		if (silenceTimer) clearTimeout(silenceTimer);
@@ -962,6 +1147,9 @@ async function runTurn(
 				break;
 			case "usage_update":
 				if (typeof update.size === "number") runtime.observeWindow(model.id, update.size);
+				if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+					contextUsed = Math.floor(update.used);
+				}
 				break;
 			case "tool_call":
 				receivedModelUpdate = true;
@@ -983,6 +1171,10 @@ async function runTurn(
 		lastUpdateAt = Date.now();
 		firstUpdateAt ??= lastUpdateAt;
 		lastUpdateKind = update.sessionUpdate ?? "unknown";
+		if (update.sessionUpdate === "agent_message_chunk" && updateText(update).trim()) {
+			lastTextAt = lastUpdateAt;
+			firstTextAt ??= lastTextAt;
+		}
 		// Any model stream update (including thinking or tool calls) proves agy received a response: stop polling SQLite.
 		if (update.sessionUpdate === "agent_thought_chunk" || update.sessionUpdate === "tool_call") {
 			receivedModelUpdate = true;
@@ -1015,7 +1207,10 @@ async function runTurn(
 	// session/cancel with no prompt running and then send the prompt anyway (spending quota on an abandoned request).
 	const retries = runtime.config.backendRetries;
 	const geminiDir = lease.geminiDir;
-	const fromStep = retries > 0 && geminiDir ? ((await stepCount(geminiDir, acpSessionId)) ?? 0) : 0;
+	// Measure even when early stopping is disabled: a terminal empty end_turn still needs this turn's starting step.
+	const measuredFromStep = geminiDir ? await stepCount(geminiDir, acpSessionId) : undefined;
+	stallFromStep = measuredFromStep ?? (lease.reused ? undefined : 0);
+	const fromStep = retries > 0 && geminiDir ? (measuredFromStep ?? 0) : 0;
 	options?.signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		if (options?.signal?.aborted) {
@@ -1064,7 +1259,14 @@ async function runTurn(
 			// The prompt ignored the cancel. Do not wait for it forever; the caller discards or kills the session. This
 			// comes before a hook error: a throwing hook cancels too, and agy ignoring that cancel must still be killed.
 			void promptPromise;
-			return { result: undefined, cancelReason, wedged: true, ...(backend ? { backend } : {}), ...(hookError !== undefined ? { hookError } : {}) };
+			return {
+				result: undefined,
+				cancelReason,
+				wedged: true,
+				...(backend ? { backend } : {}),
+				...(hookError !== undefined ? { hookError } : {}),
+				...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
+			};
 		}
 		if (hookError !== undefined) throw hookError;
 		if (first.kind === "error") {
@@ -1079,7 +1281,15 @@ async function runTurn(
 			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
 			await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 		}
-		return { result: first.result, cancelReason, wedged: false, ...(backend ? { backend } : {}) };
+		return {
+			result: first.result,
+			cancelReason,
+			wedged: false,
+			fromStep: measuredFromStep ?? (lease.reused ? undefined : 0),
+			...(contextUsed !== undefined ? { contextUsed } : {}),
+			...(backend ? { backend } : {}),
+			...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
+		};
 	} finally {
 		settled = true;
 		if (silenceTimer) clearTimeout(silenceTimer);

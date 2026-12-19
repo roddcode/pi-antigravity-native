@@ -7,6 +7,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 ### Added
 - **Handshake-only models and reasoning levels:** models, level variants and display names are derived from the `agy acp` `session/new` handshake. Gemini Helium and future models or levels appear without a bridge change. `audio` and `sessionFork` capabilities are parsed from `initialize`.
 - **Fork reuse across Pi sessions:** when another Pi session shares an idle session's exact prefix and the server advertises `session/fork`, the pool copies that session instead of replaying history. Unsupported or failed forks replay normally, and the source session stays usable.
+- **Upstream hardening ported from `pi-agy-bridge` 0.5.18:** phantom-completion detection and one nudge (`PI_AGY_PHANTOM_TOKENS`, default 32,000); stable protocol revision in the session hash; mid-conversation system/tool deltas inline in warm sessions; bare-tag tool envelopes, fenced JSON repair and evidence-only tool results; `invoke_subagent` mapped to Pi `Agent`; multi-hunk `edit_file`; fail-closed `Append`/`AllowMultiple`/`Cwd`; stall-cause diagnosis from agy records; trace rotation; echo filtering of `<SYSTEM_MESSAGE>` blocks.
 
 ### Changed
 - **No static model catalog:** `FALLBACK_DESCRIPTORS` and `STATIC_MODELS` were removed. The provider starts with cached discovery or none, publishes only discovered models, and the doctor reports discovered models only.
@@ -14,21 +15,26 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - **Pool retained:** `agy server` is the interactive CLI and Agent View server; `agy acp` exposes no attach flag, so the single-process pool remains.
 
 ### Fixed
-- **Early ACP updates:** updates that arrive in the same chunk as `session/new`, resume or fork are buffered with a bound and delivered to the listener in order, so `usage_update` context windows and future notifications are not dropped.
+- **Empty output, quota and executor classification:** reasoning/whitespace-only replies get one bounded same-session recovery; `Model produced invalid output` / `Output retries exhausted` classify as retryable empty output instead of quota; rolling 5-hour usage-limit notices and terminal zero-output backend failures classify as quota/backend errors; whole-reply `⚠ NOT_FOUND` / `⚠ agent executor error` are rejected as backend failures; billed answers that begin with a warning stay answers unless they are short agy notices.
+- **Config, tool and error fidelity:** `session/set_config_option` responses are checked against the requested model/thinking level when the server reports `configOptions`; JSON-RPC `data` details, `AggregateError` contents and errno codes survive into error classification; redaction covers stable Google token shapes, URL credentials and credential query values; the SQLite empty-output/executor step classifier is shared with stall diagnosis.
+- **Usage and protocol robustness:** multi-step/replay token sums are clamped to the single-step window while billed cost stays exact; `max_turn_requests` is a retryable backend error; unpaired surrogates are replaced before prompt chunking; subagent child sessions skip duplicate provider registration; mid-conversation system/tool deltas keep the warm session instead of forcing a replay.
+- **Early ACP updates:** updates that arrive in the same chunk as `session/new`, resume or fork are buffered with a bound and delivered to the listener in order, so `usage_update` context windows and future notifications are not dropped. Closed sessions ignore late updates instead of retaining pending entries.
 - **Native tool identity:** a native `agy` `tool_call` keeps its ACP `toolCallId` in the Pi tool call.
 - **1.6.1 compatibility:** baseline recorded and `1.6.1` added to the matrix; the `read_file` output-prefix change, media-only prompts and OAuth refresh were checked and need no bridge change.
 
 ### Tests
 - Live qualification: nine cases pass 9/9 on `agy 1.6.1` (2026-12-19, ~96s): packed install, real turn and usage, high thinking, cancel, after-cancel on same pid, restart, persisted resume without replay, concurrent sessions, foreign route.
-- Deterministic: 1.6.1 `session/new` fixture (Helium, no Argon), media-only transcript, provider discovery before and after, feature flags, early-update delivery, native tool id, unknown update and field tolerance, fork reuse, fallback and absent capability.
-- Differential: native `agy` vs extension file-read task; numbers are in `docs/COMPATIBILITY.md`.
+- Deterministic: 1.6.1 `session/new` fixture (Helium, no Argon), media-only transcript, provider discovery before and after, feature flags, early-update delivery, native tool id, unknown update and field tolerance, fork reuse, fallback and absent capability, phantom completion, empty-output recovery, config readback failure, inline system deltas, bare-tag/fenced tool protocol, native tool mappings, error classification, redaction, stall diagnosis and system-message filtering.
+- Differential: native `agy` vs extension file-read task; numbers and the cache-threshold explanation are in `docs/COMPATIBILITY.md`. Upstream sync source references and decisions are recorded there too.
+- Source check: `pnpm exec tsc --noEmit` and the full deterministic suite (136 pass, 9 live skipped) after the upstream sync.
 
 ### Known limitations
 - Pi `1.8.0` message content only carries text and images; ACP `audio` and PDF or video cannot be transported by the host. No renderer is required or added.
 - `agy 1.6.1` `session/fork` offered no `cursorId` or `cursor_update`; reuse is limited to an idle session whose latest point exactly matches the new Pi session's prefix.
 - Standalone Pi and Gentle Shell host sessions were not re-run live in this pass; the extension runtime was run live against `agy 1.6.1`.
 - `session/load` is not used because it replays history; `session/resume` covers restart continuity without replay.
-- The differential is one live sample; the account finished with about 0.7% weekly quota.
+- The differential is one live sample; the account finished with about 0.7% weekly quota. Its `cacheRead=0` on the extension side is consistent with upstream 0.5.18's documented agy cache threshold (~16k prompt tokens; extension first prompt ~12.1k input tokens vs native ~21.4k), not a proven bridge defect.
+- Upstream sync sources were read from the published npm tarballs and local Git clones; `timmyjl12/pi-agy-bridge`'s GitHub repository returned 404, so its tests/issues/PRs were not available and its published tarball carries no tests. Peer architectures (MCP parked-turn bridges, direct OAuth/HTTP transports, extra search/image tools) were not adopted; see `docs/COMPATIBILITY.md`.
 
 ## [0.2.0] - 2026-12-12
 

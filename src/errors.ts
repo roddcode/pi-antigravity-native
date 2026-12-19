@@ -31,13 +31,48 @@ export class AgyError extends Error {
 }
 
 export function describeError(error: unknown): string {
-	if (error instanceof Error) return error.message;
+	if (error instanceof Error) {
+		let text = error.message || error.name;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (typeof code === "string" && code.length > 0 && !text.includes(code)) text = `${text} (${code})`;
+		const details = extractDataDetails((error as { data?: unknown }).data);
+		if (details && !text.includes(details)) text = /^internal error$/i.test(text.trim()) ? details : `${text}: ${details}`;
+		if (error instanceof AggregateError && Array.isArray(error.errors) && error.errors.length > 0) {
+			const nested = error.errors.map((entry) => describeError(entry)).filter(Boolean).join("; ");
+			if (nested && !text.includes(nested)) text = text ? `${text} [${nested}]` : nested;
+		}
+		return text;
+	}
 	return typeof error === "string" ? error : JSON.stringify(error);
 }
 
-const QUOTA = /resource_exhausted|quota|rate.?limit|too many requests|\b429\b|exhausted|at capacity/i;
+/** Pull human details out of a JSON-RPC error's `data` object (agy hides auth/quota reasons there behind
+ *  "Internal error"). Idea from ackneal/pi-agy-bridge's failure extraction (MIT). */
+function extractDataDetails(data: unknown, depth = 0): string | undefined {
+	if (depth > 4) return undefined;
+	if (typeof data === "string") return data.trim() ? data.trim().slice(0, 800) : undefined;
+	if (!data || typeof data !== "object") return undefined;
+	const record = data as Record<string, unknown>;
+	for (const key of ["details", "message", "reason", "error"]) {
+		const value = record[key];
+		if (typeof value === "string" && value.trim()) return value.trim().slice(0, 800);
+		if (value && typeof value === "object") {
+			const nested = extractDataDetails(value, depth + 1);
+			if (nested) return nested;
+		}
+	}
+	return undefined;
+}
+
+const HARD_QUOTA = /resource_exhausted|\b429\b|quota|usage.?limit/i;
+const QUOTA = /resource_exhausted|quota|rate.?limit|usage.?limit|too many requests|\b429\b|exhausted|at capacity/i;
 const AUTH = /unauthenticated|not logged in|log ?in\b|sign ?in\b|authentication|auth(?:orization)? required|oauth|credential|permission denied|\b401\b|\b403\b/i;
 const CONTEXT = /context.?(?:length|window)|too many tokens|prompt is too long|token limit|exceeds the maximum/i;
+/** agy's empty-output hook (recorded on agy 1.5.32, 2026-12-17): "Model produced invalid output. … model output must
+ *  contain either output text or tool calls, these cannot both be empty" for each reasoning-only reply it discards, and
+ *  "agent executor error: … Output retries exhausted after N attempts" when it gives up. Checked before QUOTA, whose
+ *  bare "exhausted" would otherwise park the model as over quota. */
+const EMPTY_OUTPUT = /Model produced invalid output|output text or tool calls, these cannot both be empty|Output retries exhausted/i;
 /** agy 1.5.21 answers `session/set_config_option` for a retired model with -32602 "Unknown model ID: <id>". */
 const UNKNOWN_MODEL = /unknown model id/i;
 
@@ -51,6 +86,7 @@ export function normalizeAgyError(error: unknown): AgyError {
 	if (/pi-agy-bridge disposed the agy process/.test(text)) {
 		return new AgyError("exited", "agy exited with status -1 (agy was stopped by pi-agy-bridge)", { cause: error });
 	}
+	if (EMPTY_OUTPUT.test(text)) return emptyOutputError();
 	if (QUOTA.test(text)) return new AgyError("quota", `agy quota exhausted: ${text}`, { cause: error });
 	if (AUTH.test(text)) {
 		return new AgyError("auth", `agy authentication required (not logged in); run \`agy\` once to sign in. ${text}`, { cause: error });
@@ -72,7 +108,7 @@ export interface ApiRetryNotice {
 	attempt: number;
 	/** The backend error after the colon, e.g. `RESOURCE_EXHAUSTED (code 429): ...`. */
 	detail: string;
-	/** RESOURCE_EXHAUSTED / 429: retrying inside agy only deepens the throttle, so the turn is stopped at once. */
+	/** RESOURCE_EXHAUSTED / 429 / quota / usage limit: reported as a quota exhaustion error if agy gives up. */
 	exhausted: boolean;
 }
 
@@ -81,7 +117,7 @@ export function parseApiRetryNotice(text: string): ApiRetryNotice | undefined {
 	const match = API_RETRY_NOTICE.exec(text);
 	if (!match) return undefined;
 	const detail = match[2].trim();
-	return { attempt: Number(match[1]), detail, exhausted: /resource_exhausted|\b429\b/i.test(detail) };
+	return { attempt: Number(match[1]), detail, exhausted: HARD_QUOTA.test(detail) };
 }
 
 /** agy reported RESOURCE_EXHAUSTED and the turn was stopped instead of waiting through agy's own retries (~75 s, each
@@ -93,12 +129,12 @@ export function exhaustedError(notice: ApiRetryNotice, context: string): AgyErro
 }
 
 /** agy's backend kept failing while the turn had produced nothing (agy 1.5.18 retries silently; the failures are read
- *  from its conversation store). Worded for the classifiers: a 429/RESOURCE_EXHAUSTED one is a quota (provider cap,
- *  rotate); anything else (503 "high demand", "No capacity available for model X") is "unavailable", which
+ *  from its conversation store). Worded for the classifiers: a 429/RESOURCE_EXHAUSTED/quota/usage-limit one is a quota
+ *  (provider cap, rotate); anything else (503 "high demand", "No capacity available for model X") is "unavailable", which
  *  pi-fallback-chains retries on another model, without the words "quota" or "capacity" so siblings stay eligible. */
 export function backendFailedError(attempts: number, detail: string, context: string): AgyError {
 	const text = detail.replace(/\s+/g, " ").replace(/,?\s*Details: \[\]\s*$/, "").trim().slice(0, 300);
-	if (/resource_exhausted|\b429\b|quota/i.test(text)) {
+	if (HARD_QUOTA.test(text)) {
 		return new AgyError("quota", `agy quota exceeded: Antigravity refused ${attempts} attempts in a row: ${text} (${context})`);
 	}
 	// "No capacity available for model X" is that one model's problem, but the classifier reads a bare "capacity" as a
@@ -107,10 +143,11 @@ export function backendFailedError(attempts: number, detail: string, context: st
 	return new AgyError("other", `agy backend unavailable: Antigravity failed ${attempts} attempts in a row: ${safe} (${context})`);
 }
 
-/** The silence guard fired: no ACP traffic for `ms`. */
-export function stalledError(ms: number): AgyError {
+/** The silence guard fired: no ACP traffic for `ms`. `cause` is what agy's own records say it was doing (see
+ *  stall-diagnosis.ts), e.g. ` (agy discarded 9 empty model replies)`; the leading words stay the classified ones. */
+export function stalledError(ms: number, cause?: string): AgyError {
 	const seconds = ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
-	return new AgyError("stalled", `agy stalled for ${seconds} with no output`);
+	return new AgyError("stalled", `agy stalled for ${seconds} with no output${cause ?? ""}`);
 }
 
 /** The classifier reads any bare three-digit number from 100 to 599 as an HTTP status, so an exit code of 403 would
@@ -134,6 +171,66 @@ export function namesAgyFailure(text: string): boolean {
 	return QUOTA.test(text) || AUTH.test(text) || CONTEXT.test(text);
 }
 
+/** agy notices are one short line; a billed reply longer than this is an answer, whatever its first character. */
+const NOTICE_MAX_CHARS = 400;
+/** A sign-in notice of agy itself names agy or Antigravity; an answer telling the user to sign in somewhere does not. */
+const AGY_NAMED = /\b(?:agy|antigravity)\b/i;
+
+/** A billed `end_turn` reply that is agy's failure notice rather than an answer: starts with a warning sign, is short,
+ *  and names a quota or context failure, or a sign-in failure that mentions agy/Antigravity. agy 1.5.17 can do billable
+ *  thinking first and then send its quota notice, so usage alone cannot tell them apart. Idea from
+ *  EstebanForge/pi-antigravity-bridge (quota-notice.ts / auth-state.ts, MIT). */
+export function isBilledAgyNotice(text: string): boolean {
+	const notice = text.trim();
+	if (!notice || notice.length > NOTICE_MAX_CHARS || !/^[\u26A0\u2757\u26D4\uD83D\uDEAB]/u.test(notice)) return false;
+	if (QUOTA.test(notice) || CONTEXT.test(notice)) return true;
+	return AUTH.test(notice) && AGY_NAMED.test(notice);
+}
+
+/** agy can end a turn normally with a backend or executor failure as its whole reply (EstebanForge/pi-extensions#50):
+ *  "⚠ NOT_FOUND (code 404): Requested entity was not found." or "⚠ agent executor error: ... Service Unavailable".
+ *  Start-anchored, warning sign required, length-capped: these shapes do not occur in real answers. */
+const EXECUTOR_NOTICE = /^\s*\u26A0\uFE0F?\s*(?:agent executor error:|([A-Z][A-Z_]+) \(code \d{3}\):)/u;
+const EXECUTOR_NOTICE_MAX_CHARS = 500;
+
+/** The reply is agy's executor/backend failure notice (see EXECUTOR_NOTICE). */
+export function isExecutorNotice(text: string): boolean {
+	const notice = text.trim();
+	return notice.length > 0 && notice.length <= EXECUTOR_NOTICE_MAX_CHARS && EXECUTOR_NOTICE.test(notice);
+}
+
+/** gRPC status of a notice, from either shape: "NOT_FOUND (code 404):" or "rpc error: code = NotFound desc = ...",
+ *  normalised to SCREAMING_SNAKE ("ResourceExhausted" -> "RESOURCE_EXHAUSTED"). */
+function grpcStatus(notice: string): string | undefined {
+	const named = EXECUTOR_NOTICE.exec(notice)?.[1];
+	if (named) return named;
+	const camel = /\bcode\s*=\s*([A-Z][A-Za-z]+)\b/.exec(notice)?.[1];
+	return camel?.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase();
+}
+
+/** gRPC statuses that a retry cannot fix: the request itself is wrong or refers to something gone. */
+const PERMANENT_STATUS = new Set(["INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE", "UNIMPLEMENTED", "ALREADY_EXISTS"]);
+
+/** Classify an executor/backend notice. Sign-in, quota and context failures keep the errors a notice reply always got
+ *  (a quota stays `agy quota exhausted:`, which fallback chains park per model, not account-wide). A status a retry
+ *  cannot fix is reported as a plain `agy error`. Everything else is a transient backend failure that pi retries and
+ *  fallback chains rotate on. Neither of the last two quotes agy's text or its status name: either can carry words a
+ *  classifier reads differently ("ABORTED" reads as a user abort), and a bare 3-digit code reads as an HTTP status. */
+export function executorNoticeError(text: string): AgyError {
+	const notice = text.trim().replace(/\s+/g, " ");
+	if (EMPTY_OUTPUT.test(notice)) return emptyOutputError();
+	const status = grpcStatus(notice);
+	if (status === "UNAUTHENTICATED" || status === "PERMISSION_DENIED" || (!status && AUTH.test(notice))) {
+		return new AgyError("auth", `agy authentication required (not logged in); run \`agy\` once to sign in. ${notice.slice(0, 300)}`);
+	}
+	if (status === "RESOURCE_EXHAUSTED" || QUOTA.test(notice)) return new AgyError("quota", `agy quota exhausted: ${notice.slice(0, 300)}`);
+	if (CONTEXT.test(notice)) return new AgyError("context", `context_length_exceeded: ${notice.slice(0, 300)}`);
+	if (status && PERMANENT_STATUS.has(status)) {
+		return new AgyError("other", "agy error: Antigravity rejected the request as invalid (a permanent gRPC status; see the agy log)");
+	}
+	return new AgyError("other", "agy backend unavailable: Antigravity reported a transient server error; retry");
+}
+
 export function looksLikeNotice(text: string): boolean {
 	return /^\s*[\u26A0\u2757\u26D4\uD83D\uDEAB]/u.test(text) || QUOTA.test(text) || AUTH.test(text) || CONTEXT.test(text);
 }
@@ -147,6 +244,11 @@ export function noticeError(text: string): AgyError {
 	const notice = text.trim();
 	if (QUOTA.test(notice) || AUTH.test(notice) || CONTEXT.test(notice)) return normalizeAgyError(new Error(notice));
 	return emptyError(`agy sent a notice instead of an answer: ${notice.slice(0, 300)}`);
+}
+
+/** agy discarded the model's reasoning-only replies (see EMPTY_OUTPUT). agy's text is not quoted: it says "exhausted". */
+export function emptyOutputError(): AgyError {
+	return emptyError("Antigravity discarded the model's replies because they held reasoning only, with no text and no tool call");
 }
 
 export function emptyError(detail: string): AgyError {

@@ -41,7 +41,7 @@ test("media-only user message: canonical message and hash chain include the imag
 	const otherImage: ImageContent = { ...IMAGE, data: "AAAA" };
 	assert.notEqual(canonicalMessage(mediaOnlyUser(otherImage)), canonical, "different image bytes change the digest");
 
-	const parts = { system: "", tools: "[]", model: "gemini-helium", thought: "high" };
+	const parts = { system: "", tools: "[]", model: "gemini-helium", thought: "high", protocol: "test" };
 	const chain = hashChain(parts, [message]);
 	assert.equal(chain.length, 2);
 	assert.deepEqual(hashChain(parts, [mediaOnlyUser(IMAGE, 42)]), chain);

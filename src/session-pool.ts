@@ -114,7 +114,8 @@ export interface PoolOptions {
 	resume?: boolean;
 	log?: (message: string) => void;
 	onHealth?: (event: HealthEvent) => void;
-	/** Negotiated optional features, read when a session opens (after the handshake). Absent = assume supported. */
+	/** Negotiated optional features, read when a session opens (after the handshake). Optional features that need
+	 *  explicit negotiation (`sessionResume`, `sessionFork`) stay off when this callback is absent or does not say true. */
 	features?: () => Pick<AgyFeatures, "systemPromptAppend" | "sessionClose"> &
 		Partial<Pick<AgyFeatures, "sessionResume" | "sessionFork">>;
 }
@@ -152,6 +153,7 @@ export class SessionPool {
 	#config: AgyConfig;
 	readonly #options: PoolOptions;
 	readonly #entries = new Set<Entry>();
+	readonly #leaseCounts = new WeakMap<AcpProcess, number>();
 	#process: AcpProcess | undefined;
 	/** A process quarantined after a turn on it ignored its cancel (see drainProcess): nothing new is admitted to it,
 	 *  and it is stopped once the turns already running there end. */
@@ -623,6 +625,19 @@ export class SessionPool {
 		}
 	}
 
+	/** Leases handed out on `proc` so far; combined with `otherBusy` this tells a stall whether agy's per-process log
+	 *  lines belong to this turn alone. */
+	leaseCount(proc: AcpProcess): number {
+		return this.#leaseCounts.get(proc) ?? 0;
+	}
+
+	otherBusy(proc: AcpProcess, acpSessionId: string): boolean {
+		for (const entry of this.#entries) {
+			if (entry.process === proc && entry.acpSessionId !== acpSessionId && entry.busy) return true;
+		}
+		return false;
+	}
+
 	#reportFailure(error: unknown): void {
 		const normalized = normalizeAgyError(error);
 		if (normalized.kind === "auth" || normalized.kind === "compat") {
@@ -753,8 +768,7 @@ export class SessionPool {
 		}
 		try {
 			await this.#verifiedOpen(proc, () => proc.resumeSession({ sessionId: record.acpSessionId, cwd: this.#staging?.workDir ?? this.#config.home }));
-			await proc.setConfigOption(record.acpSessionId, "model", request.modelId);
-			if (request.thoughtLevel) await proc.setConfigOption(record.acpSessionId, "thought_level", request.thoughtLevel);
+			await this.#applySessionConfig(proc, record.acpSessionId, request);
 		} catch (error) {
 			log?.(`resume: failed, replaying instead (${describeError(error)})`);
 			await store.delete(piSessionId).catch(() => undefined);
@@ -891,7 +905,8 @@ export class SessionPool {
 			if (entry.chain.length <= 1) continue;
 			if (request.chain.length - entry.chain.length !== request.latestCount) continue;
 			if (!isLinearContinuation(entry.chain, request.chain)) continue;
-			if (!candidate || entry.chain.length > candidate.chain.length) candidate = entry;
+			// All surviving candidates have the same chain length (the request delta fixes it); the first match wins.
+			if (!candidate) candidate = entry;
 		}
 		if (!candidate) return undefined;
 		const source = candidate;
@@ -912,8 +927,7 @@ export class SessionPool {
 			}
 			const acpSessionId = created.sessionId as string;
 			try {
-				await proc.setConfigOption(acpSessionId, "model", request.modelId);
-				if (request.thoughtLevel) await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
+				await this.#applySessionConfig(proc, acpSessionId, request);
 			} catch (error) {
 				if (this.#canClose()) void this.#track(proc.closeSession(acpSessionId));
 				throw error;
@@ -946,6 +960,23 @@ export class SessionPool {
 		}
 	}
 
+	/** Apply model and thinking level to a session and verify the server reports the requested values when it returns
+	 *  configOptions. A stale or ignored option would otherwise run the turn on the wrong route. */
+	async #applySessionConfig(proc: AcpProcess, acpSessionId: string, request: SessionRequest): Promise<void> {
+		const verify = (options: AcpConfigOption[] | undefined, id: string, value: string): void => {
+			const current = options?.find((option) => option.id === id)?.currentValue;
+			if (current !== undefined && current !== value) {
+				throw new Error(`agy acp did not apply the requested ${id}: ${value} (reported ${String(current)})`);
+			}
+		};
+		const modelOptions = await proc.setConfigOption(acpSessionId, "model", request.modelId);
+		verify(modelOptions, "model", request.modelId);
+		if (request.thoughtLevel) {
+			const thoughtOptions = await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
+			verify(thoughtOptions, "thought_level", request.thoughtLevel);
+		}
+	}
+
 	async #openFresh(proc: AcpProcess, request: SessionRequest): Promise<Entry> {
 		const workDir = this.#staging?.workDir ?? this.#config.home;
 		// The system text always travels in the first prompt: agy's append hook (`_meta.antigravity.systemPrompt.append`)
@@ -954,8 +985,7 @@ export class SessionPool {
 		const created = await this.#newSession(proc, { cwd: workDir });
 		const acpSessionId = created.sessionId as string;
 		try {
-			await proc.setConfigOption(acpSessionId, "model", request.modelId);
-			if (request.thoughtLevel) await proc.setConfigOption(acpSessionId, "thought_level", request.thoughtLevel);
+			await this.#applySessionConfig(proc, acpSessionId, request);
 		} catch (error) {
 			if (this.#canClose()) void this.#track(proc.closeSession(acpSessionId));
 			throw error;
@@ -979,6 +1009,7 @@ export class SessionPool {
 
 	#lease(entry: Entry, reused: boolean, forked = false): Lease {
 		entry.generation = (entry.generation ?? 0) + 1;
+		this.#leaseCounts.set(entry.process, (this.#leaseCounts.get(entry.process) ?? 0) + 1);
 		let finished = false;
 		return {
 			process: entry.process,
@@ -991,6 +1022,7 @@ export class SessionPool {
 			finish: async (outcome) => {
 				if (finished) return;
 				finished = true;
+				this.#leaseCounts.set(entry.process, Math.max(0, (this.#leaseCounts.get(entry.process) ?? 1) - 1));
 				// Drop the record while this pool still owns the conversation (the entry keeps its lock until #finish runs), so
 				// no other pi process can reattach it in between.
 				if (!outcome.reusable && outcome.dropRecord && entry.piSessionId) {

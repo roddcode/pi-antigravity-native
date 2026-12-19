@@ -491,6 +491,11 @@ export class AgyRuntime {
 		if (Number.isFinite(size) && size > 0) this.observedWindows.set(modelId, Math.floor(size));
 	}
 
+	/** agy's own log file for a process, when this runtime started it with one. */
+	logFileOf(proc: AcpProcess): string | undefined {
+		return this.#logOf.get(proc);
+	}
+
 	/** Wait for state-file writes that have already started. */
 	async flushWrites(): Promise<void> {
 		await Promise.allSettled([...this.#writes]);

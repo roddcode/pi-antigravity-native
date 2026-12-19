@@ -93,13 +93,13 @@ function sessionState(via) {
 	return { via, model: "gemini-4-neon", thought: "medium" };
 }
 
-function configOptions() {
+function configOptions(state = sessionState("new")) {
 	return [
 		{
 			id: "model",
 			name: "Model",
 			category: "model",
-			currentValue: "gemini-4-neon",
+			currentValue: state.model,
 			options: [
 				{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
 				{ value: "claude-opus-5-5", name: "Claude Opus 5.5" },
@@ -109,7 +109,7 @@ function configOptions() {
 			id: "thought_level",
 			name: "Thinking",
 			category: "thought_level",
-			currentValue: "medium",
+			currentValue: state.thought,
 			options: [
 				{ value: "low", name: "Low" },
 				{ value: "medium", name: "Medium" },
@@ -209,13 +209,14 @@ rl.on("line", (line) => {
 	if (method === "session/new") {
 		// Random like agy's own ids: a new process must never mint the id a previous process's store already holds.
 		const sessionId = randomUUID();
-		sessions.set(sessionId, sessionState("new"));
+		const state = sessionState("new");
+		sessions.set(sessionId, state);
 		const result = {
 			jsonrpc: "2.0",
 			id,
 			result: {
 				sessionId,
-				configOptions: configOptions(),
+				configOptions: configOptions(state),
 			},
 		};
 		if (process.env.FAKE_ACP_EARLY_USAGE === "1") {
@@ -263,8 +264,9 @@ rl.on("line", (line) => {
 			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Failed to read session" } });
 			return;
 		}
-		sessions.set(sessionId, sessionState("resume"));
-		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+		const state = sessionState("resume");
+		sessions.set(sessionId, state);
+		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions(state) } });
 		return;
 	}
 
@@ -288,7 +290,8 @@ rl.on("line", (line) => {
 		}
 		const finish = () => {
 			const sessionId = randomUUID();
-			sessions.set(sessionId, sessionState("fork"));
+			const state = sessionState("fork");
+			sessions.set(sessionId, state);
 			const forkLog = process.env.FAKE_ACP_FORK_LOG;
 			if (forkLog) {
 				try {
@@ -297,7 +300,7 @@ rl.on("line", (line) => {
 					// A test aid: a bad path must not change what this fake answers on the protocol.
 				}
 			}
-			send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions() } });
+			send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions(state) } });
 		};
 		const delay = Number(process.env.FAKE_ACP_FORK_DELAY_MS ?? "0");
 		if (Number.isFinite(delay) && delay > 0) setTimeout(finish, delay);
@@ -307,11 +310,11 @@ rl.on("line", (line) => {
 
 	if (method === "session/set_config_option") {
 		const state = sessions.get(params?.sessionId);
-		if (state) {
+		if (state && process.env.FAKE_ACP_IGNORE_CONFIG !== "1") {
 			if (params.configId === "model" && typeof params.value === "string") state.model = params.value;
 			if (params.configId === "thought_level" && typeof params.value === "string") state.thought = params.value;
 		}
-		send({ jsonrpc: "2.0", id, result: {} });
+		send({ jsonrpc: "2.0", id, result: state ? { configOptions: configOptions(state) } : {} });
 		return;
 	}
 
@@ -456,6 +459,48 @@ rl.on("line", (line) => {
 					futureResultField: true,
 				},
 			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:PHANTOM]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to read README." } });
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Prepared.\n<pi_tool_call name="read">{"path":"README.md"}</pi_tool_call>` },
+			});
+			const timer = setTimeout(() => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			}, 5_000);
+			activeCancels.set(sid, () => {
+				clearTimeout(timer);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			return;
+		}
+
+		if (latest.includes("PHANTOM_TOOL_RESULT")) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done, I wrote the file." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 50_000 } } });
+			return;
+		}
+
+		if (latest.includes("Harness check:")) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Completed after nudge." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 12 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:EMPTY_OUTPUT]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Only thinking, no visible answer." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 50 } } });
+			return;
+		}
+
+		if (latest.includes("Your previous response contained no visible answer")) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Recovered visible answer." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 140, outputTokens: 15 } } });
 			return;
 		}
 
