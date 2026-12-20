@@ -168,6 +168,178 @@ test("ACP fidelity: a phantom completion after a tool result keeps the answer, f
 		assert.ok(text.includes("Done, I wrote the file."));
 		assert.ok(text.includes("pi-agy-bridge: no tool ran"));
 		assert.ok(text.includes("Completed after nudge."));
+		assert.equal(second.some((event) => event.type === "toolcall_end"), false, "the nudge inference adds no duplicate tool call");
+	});
+});
+
+test("ACP fidelity: recovery after a tool result never replays the executed tool", async () => {
+	const logDir = await mkdtemp(path.join(os.tmpdir(), "agy-recovery-log-"));
+	const promptLog = path.join(logDir, "prompts.jsonl");
+	try {
+		await withRuntime(
+			async (runtime) => {
+				const model = modelOf(runtime);
+				const first = await collect(
+					makeStreamAgy(runtime)(model, ctx([systemWithRead(), user("[SCENARIO:TOOL] read it")]), { sessionId: "recovery-tool" }),
+				);
+				const done1 = first.at(-1);
+				assert.equal(done1?.type, "done");
+				if (done1?.type !== "done") return;
+				assert.equal(done1.reason, "toolUse");
+				const toolCall = done1.message.content.find((block) => block.type === "toolCall");
+				assert.ok(toolCall && toolCall.type === "toolCall");
+				assert.equal(
+					(await readFile(promptLog, "utf8")).trim().split(/\r?\n/).length,
+					1,
+					"a turn that called a tool never receives a recovery prompt",
+				);
+				const second = await collect(
+					makeStreamAgy(runtime)(
+						model,
+						ctx([
+							systemWithRead(),
+							user("[SCENARIO:TOOL] read it"),
+							done1.message,
+							{
+								role: "toolResult",
+								toolCallId: toolCall.id,
+								toolName: toolCall.name,
+								content: [{ type: "text", text: "TOOL_RESULT_MARKER [SCENARIO:EMPTY_AFTER_TOOL]" }],
+								isError: false,
+								timestamp: Date.now(),
+							} as Message,
+						]),
+						{ sessionId: "recovery-tool" },
+					),
+				);
+				const done2 = second.at(-1);
+				assert.equal(done2?.type, "done");
+				if (done2?.type !== "done") return;
+				assert.equal(textOf(done2.message), "Recovered visible answer.");
+				assert.equal(second.some((event) => event.type === "toolcall_end"), false, "recovery emits no tool call");
+				const prompts = (await readFile(promptLog, "utf8")).trim().split(/\r?\n/).map((line) => JSON.parse(line) as { text: string });
+				assert.equal(prompts.length, 3, "one prompt for the tool turn and two inference prompts for the recovery turn");
+				assert.match(prompts[2]?.text ?? "", /Your previous response contained no visible answer/);
+				assert.equal(/<pi_tool_call|TOOL_RESULT_MARKER/.test(prompts[2]?.text ?? ""), false, "the recovery prompt replays no tool call or side effect");
+			},
+			{ FAKE_ACP_PROMPT_LOG: promptLog },
+		);
+	} finally {
+		await rm(logDir, { recursive: true, force: true });
+	}
+});
+
+test("ACP fidelity: text held by the system-message filter before a parsed tool call is not lost", async () => {
+	await withRuntime(async (runtime) => {
+		const model = modelOf(runtime);
+		const events = await collect(
+			makeStreamAgy(runtime)(model, ctx([systemWithRead(), user("[SCENARIO:PROBE_FLUSH] go")]), { sessionId: "probe-flush" }),
+		);
+		const done = events.at(-1);
+		assert.equal(done?.type, "done");
+		if (done?.type !== "done") return;
+		assert.equal(done.reason, "toolUse");
+		assert.equal(textOf(done.message), "Checking FooT");
+		const toolCall = done.message.content.find((block) => block.type === "toolCall");
+		assert.ok(toolCall && toolCall.type === "toolCall");
+		assert.equal(toolCall.name, "read");
+	});
+});
+
+test("ACP fidelity: a legitimate answer beginning with a warning-like HTTP literal stays an answer", async () => {
+	await withRuntime(async (runtime) => {
+		const model = modelOf(runtime);
+		const events = await collect(
+			makeStreamAgy(runtime)(model, ctx([user("[SCENARIO:HTTP_WARNING] explain 404")]), { sessionId: "http-warning" }),
+		);
+		const done = events.at(-1);
+		assert.equal(done?.type, "done");
+		if (done?.type !== "done") return;
+		assert.equal(textOf(done.message), "⚠ HTTP (code 404): the requested page was not found. Check the URL and retry.");
+	});
+});
+
+test("ACP fidelity: reuse and fork require a matching contract and skip awaiting-tool sources", async () => {
+	await withRuntime(async (runtime) => {
+		const base = {
+			piSessionId: "pi-a",
+			chain: ["contract-A", "u1"],
+			latestCount: 1,
+			modelId: "gemini-4-neon",
+			thoughtLevel: undefined,
+			systemAppend: "",
+			systemInline: true,
+		};
+		const first = await runtime.pool.acquire(base);
+		const source = first.acpSessionId;
+		await first.finish({ reusable: true, chain: ["contract-A", "u1", "answer1"], awaitingTool: true });
+
+		const changed = await runtime.pool.acquire({
+			...base,
+			piSessionId: "pi-b",
+			chain: ["contract-B", "u1", "answer1", "u2"],
+			latestCount: 1,
+		});
+		try {
+			assert.equal(changed.reused, false);
+			assert.equal(changed.forked, undefined, "a changed system/tool/model contract is not forked");
+			assert.notEqual(changed.acpSessionId, source);
+		} finally {
+			await changed.finish({ reusable: false });
+		}
+
+		const pending = await runtime.pool.acquire({
+			...base,
+			piSessionId: "pi-c",
+			chain: ["contract-A", "u1", "answer1", "u2"],
+			latestCount: 1,
+		});
+		try {
+			assert.equal(pending.reused, false);
+			assert.equal(pending.forked, undefined, "an awaiting-tool source is not forked");
+			assert.notEqual(pending.acpSessionId, source);
+		} finally {
+			await pending.finish({ reusable: false });
+		}
+
+		const same = await runtime.pool.acquire({
+			...base,
+			chain: ["contract-A", "u1", "answer1", "u2"],
+			latestCount: 1,
+		});
+		try {
+			assert.equal(same.reused, true);
+			assert.equal(same.acpSessionId, source);
+		} finally {
+			await same.finish({ reusable: false });
+		}
+	});
+});
+
+test("ACP fidelity: leaseCount is cumulative across finished leases on one process", async () => {
+	await withRuntime(async (runtime) => {
+		const request = {
+			piSessionId: "lease-count",
+			chain: ["seed"],
+			latestCount: 1,
+			modelId: "gemini-4-neon",
+			thoughtLevel: undefined,
+			systemAppend: "",
+			systemInline: true,
+		};
+		const first = await runtime.pool.acquire(request);
+		const proc = first.process;
+		try {
+			assert.equal(runtime.pool.leaseCount(proc), 1);
+			await first.finish({ reusable: true, chain: ["seed", "out1"] });
+			assert.equal(runtime.pool.leaseCount(proc), 1, "a finished lease remains in the cumulative count");
+			const second = await runtime.pool.acquire({ ...request, piSessionId: undefined, chain: ["other"], latestCount: 1 });
+			assert.equal(second.process, proc);
+			assert.equal(runtime.pool.leaseCount(proc), 2);
+			await second.finish({ reusable: false });
+		} finally {
+			await first.finish({ reusable: false });
+		}
 	});
 });
 

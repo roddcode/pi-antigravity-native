@@ -190,13 +190,36 @@ export function isBilledAgyNotice(text: string): boolean {
 /** agy can end a turn normally with a backend or executor failure as its whole reply (EstebanForge/pi-extensions#50):
  *  "⚠ NOT_FOUND (code 404): Requested entity was not found." or "⚠ agent executor error: ... Service Unavailable".
  *  Start-anchored, warning sign required, length-capped: these shapes do not occur in real answers. */
-const EXECUTOR_NOTICE = /^\s*\u26A0\uFE0F?\s*(?:agent executor error:|([A-Z][A-Z_]+) \(code \d{3}\):)/u;
+const EXECUTOR_NOTICE = /^\s*\u26A0\uFE0F?\s*(?:agent executor error:|([A-Z][A-Z_]+) \(code (\d{3})\):)/u;
 const EXECUTOR_NOTICE_MAX_CHARS = 500;
+/** Standard gRPC status names and their HTTP mapping as agy prints them. A prose status like HTTP is not one. */
+const GRPC_STATUS_CODE: Record<string, string> = {
+	CANCELLED: "499",
+	UNKNOWN: "500",
+	INVALID_ARGUMENT: "400",
+	DEADLINE_EXCEEDED: "504",
+	NOT_FOUND: "404",
+	ALREADY_EXISTS: "409",
+	PERMISSION_DENIED: "403",
+	RESOURCE_EXHAUSTED: "429",
+	FAILED_PRECONDITION: "400",
+	ABORTED: "409",
+	OUT_OF_RANGE: "400",
+	UNIMPLEMENTED: "501",
+	INTERNAL: "500",
+	UNAVAILABLE: "503",
+	DATA_LOSS: "500",
+	UNAUTHENTICATED: "401",
+};
 
 /** The reply is agy's executor/backend failure notice (see EXECUTOR_NOTICE). */
 export function isExecutorNotice(text: string): boolean {
 	const notice = text.trim();
-	return notice.length > 0 && notice.length <= EXECUTOR_NOTICE_MAX_CHARS && EXECUTOR_NOTICE.test(notice);
+	if (notice.length === 0 || notice.length > EXECUTOR_NOTICE_MAX_CHARS) return false;
+	const match = EXECUTOR_NOTICE.exec(notice);
+	if (!match) return false;
+	if (match[1] === undefined) return true;
+	return GRPC_STATUS_CODE[match[1]] === match[2];
 }
 
 /** gRPC status of a notice, from either shape: "NOT_FOUND (code 404):" or "rpc error: code = NotFound desc = ...",

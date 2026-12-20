@@ -81,18 +81,15 @@ interface Limits {
 	input: Array<"text" | "image">;
 }
 
-/** Every model defaults to a 1M-token window (the owner's decision, 2026-11-07). agy does not report the real window;
- *  `observed` (from an ACP `usage_update.size`, when agy sends one) overrides it. If a model's real limit is lower,
- *  agy answers `context_length_exceeded` and pi compacts and retries, so a too-large default costs one failed request
- *  rather than silent truncation. */
+/** Pi requires a window, an output ceiling and input modalities, but ACP reports none of them per model. These are
+ *  host-side defaults, never derived from a model's commercial id: `observed` (from an ACP `usage_update.size`) overrides
+ *  the window, and the stream gates image blocks on the runtime's advertised `promptCapabilities.image`. If a model's
+ *  real window is lower, agy answers `context_length_exceeded` and pi compacts and retries. */
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000;
+export const DEFAULT_MAX_TOKENS = 64_000;
 
-function limitsFor(id: string, observed: number | undefined): Limits {
-	const family = id.startsWith("gemini") ? "gemini" : id.startsWith("claude") ? "claude" : "other";
-	const base: Limits =
-		family === "other"
-			? { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: 32_000, input: ["text"] }
-			: { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: 64_000, input: ["text", "image"] };
+function limitsFor(_id: string, observed: number | undefined): Limits {
+	const base: Limits = { contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: DEFAULT_MAX_TOKENS, input: ["text", "image"] };
 	return observed && observed > 0 ? { ...base, contextWindow: observed } : base;
 }
 

@@ -454,3 +454,47 @@ test("provider: stored catalog restores while fresh, refreshes when stale, and e
 	assert.deepEqual(provider.getModels(), []);
 	assert.deepEqual(provider.filterModels?.([MODEL], undefined), []);
 });
+
+test("provider: a catalog change replaces models without resurrecting removed ones", async () => {
+	let catalog = "future-a";
+	const discoveryFor = (id: string) => ({
+		configOptions: [
+			{ id: "model", name: "Model", type: "select", currentValue: id, options: [{ value: id, name: id }] },
+		],
+		models: { currentModelId: id, availableModels: [{ modelId: id, name: id }] },
+	});
+	const runtime = {
+		account: undefined,
+		providerIds: { provider: "agy", api: "agy-acp" },
+		authMode: "google",
+		trace: () => undefined,
+		observedWindows: new Map<string, number>(),
+		pool: {
+			cachedDiscovery: undefined,
+			discover: async () => discoveryFor(catalog),
+		},
+	} as unknown as AgyRuntime;
+	const provider = createAgyProvider(runtime);
+	await refreshProvider(provider);
+	assert.deepEqual(provider.getModels().map((model) => model.id), ["future-a"]);
+	assert.deepEqual(
+		provider.filterModels?.([{ ...MODEL, id: "future-a" }, { ...MODEL, id: "future-b" }], undefined)?.map((model) => model.id),
+		["future-a"],
+	);
+
+	catalog = "future-b";
+	await refreshProvider(provider, { force: true });
+	assert.deepEqual(provider.getModels().map((model) => model.id), ["future-b"]);
+	assert.deepEqual(provider.filterModels?.([{ ...MODEL, id: "future-a" }], undefined), []);
+	assert.deepEqual(
+		provider.filterModels?.([{ ...MODEL, id: "future-a" }, { ...MODEL, id: "future-b" }], undefined)?.map((model) => model.id),
+		["future-b"],
+	);
+
+	// A stale stored snapshot from before the refresh must not win over forced discovery.
+	await refreshProvider(provider, {
+		force: true,
+		stored: { models: [{ ...MODEL, id: "future-a" }], checkedAt: Date.now() - STORED_CATALOG_FRESH_MS - 1 },
+	});
+	assert.deepEqual(provider.getModels().map((model) => model.id), ["future-b"]);
+});

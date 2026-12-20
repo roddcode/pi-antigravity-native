@@ -1022,7 +1022,6 @@ export class SessionPool {
 			finish: async (outcome) => {
 				if (finished) return;
 				finished = true;
-				this.#leaseCounts.set(entry.process, Math.max(0, (this.#leaseCounts.get(entry.process) ?? 1) - 1));
 				// Drop the record while this pool still owns the conversation (the entry keeps its lock until #finish runs), so
 				// no other pi process can reattach it in between.
 				if (!outcome.reusable && outcome.dropRecord && entry.piSessionId) {

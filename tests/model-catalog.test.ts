@@ -201,6 +201,58 @@ test("describeModels: agy 1.6.1 reports no Orchestrator (Argon), while Carbon an
 	);
 });
 
+test("describeModels: opaque ids, new levels and removed entries follow the handshake only", () => {
+	const handshake = (includeMax: boolean, includeLegacy: boolean) =>
+		({
+			sessionId: "synthetic",
+			models: {
+				currentModelId: "acme-future-9",
+				availableModels: [
+					{ modelId: "acme-future-9-low", name: "Acme Future 9 (Low)" },
+					...(includeMax ? [{ modelId: "acme-future-9-max", name: "Acme Future 9 (Max)" }] : []),
+					...(includeLegacy ? [{ modelId: "acme-legacy", name: "Acme Legacy" }] : []),
+				],
+			},
+			configOptions: [
+				{
+					id: "model",
+					type: "select",
+					options: [
+						{ value: "acme-future-9", name: "Acme Future 9" },
+						...(includeLegacy ? [{ value: "acme-legacy", name: "Acme Legacy" }] : []),
+					],
+				},
+				{
+					id: "thought_level",
+					type: "select",
+					options: includeMax
+						? [{ value: "low", name: "Low" }, { value: "max", name: "Max" }]
+						: [{ value: "low", name: "Low" }],
+				},
+			],
+		}) as Parameters<typeof describeModels>[0];
+
+	const full = describeModels(handshake(true, true));
+	const future = full.find((descriptor) => descriptor.id === "acme-future-9");
+	assert.deepEqual(future, { id: "acme-future-9", name: "Acme Future 9", levels: ["low", "max"] });
+	const piModel = toPiModel(future!);
+	assert.equal(piModel.reasoning, true);
+	assert.equal(piModel.thinkingLevelMap?.low, "low");
+	assert.equal(piModel.thinkingLevelMap?.max, "max");
+	assert.equal(thoughtLevelFor(piModel, "max"), "max");
+	// Pi-side metadata uses one host default, never a branch on a commercial model name.
+	assert.equal(piModel.contextWindow, 1_000_000);
+	assert.equal(toPiModel(future!, 77_777).contextWindow, 77_777);
+	assert.equal(full.find((descriptor) => descriptor.id === "acme-legacy")?.levels.length, 0);
+
+	const reduced = describeModels(handshake(false, false));
+	assert.equal(reduced.some((descriptor) => descriptor.id === "acme-legacy"), false, "a removed model disappears");
+	assert.deepEqual(reduced.find((descriptor) => descriptor.id === "acme-future-9")?.levels, ["low"]);
+	const reducedModel = toPiModel(reduced.find((descriptor) => descriptor.id === "acme-future-9")!);
+	assert.equal(reducedModel.thinkingLevelMap?.max, null);
+	assert.equal(thoughtLevelFor(reducedModel, "max"), undefined);
+});
+
 test("describeModels: agy 1.6.1 thought_level values are honored per model variant, including xhigh", () => {
 	const thoughtLevels = SESSION_NEW_AGY_1_6_1.configOptions
 		?.find((option) => option.id === "thought_level")

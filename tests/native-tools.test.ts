@@ -54,6 +54,14 @@ test("mapNativeCall: invoke_subagent maps to Pi Agent in the foreground with a b
 	assert.equal(mapNativeCall("invoke_subagent", { Prompt: "Do it" }, PI_TOOLS), undefined, "needs the Agent tool");
 });
 
+test("mapNativeCall: Agent mapping follows the advertised name, not the Agent schema", () => {
+	const advertised = new Set(["read", "bash", "Agent"]);
+	const mapped = mapNativeCall("invoke_subagent", { Prompt: "Inspect the tree", Description: "short task" }, advertised);
+	assert.equal(mapped?.name, "Agent");
+	assert.equal(mapped?.arguments.prompt, "Inspect the tree");
+	assert.equal(mapNativeCall("invoke_subagent", { Prompt: "Inspect" }, new Set(["read", "bash"])), undefined);
+});
+
 test("mapNativeCall: maps multi-hunk Edits and refuses lossy write/edit variants", () => {
 	const multi = mapNativeCall(
 		"edit_file",

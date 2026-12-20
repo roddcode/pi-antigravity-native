@@ -53,6 +53,14 @@ test("errors: executor notices classify transient, quota and permanent failures"
 	assert.match(permanent.message, /agy error: Antigravity rejected/);
 
 	assert.equal(isExecutorNotice("⚠️ Back up your files first."), false);
+	assert.equal(
+		isExecutorNotice("⚠ HTTP (code 404): the requested page was not found. Check the URL and retry."),
+		false,
+		"a prose status is not a gRPC executor notice",
+	);
+	assert.equal(isExecutorNotice("⚠ NOT_FOUND (code 500): inconsistent status code"), false, "status and code must match");
+	assert.equal(isExecutorNotice("The page said ⚠ NOT_FOUND (code 404): Requested entity was not found."), false);
+	assert.equal(isExecutorNotice("⚠ agent executor error: Output retries exhausted after 5 attempts"), true);
 });
 
 test("errors: stalled error keeps its classifiable prefix when a cause is appended", () => {

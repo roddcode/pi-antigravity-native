@@ -252,7 +252,6 @@ class Translator {
 		this.#track(chunk);
 		// After its last retry agy sends one more line, "⚠ <the same error>", and ends the turn. Not model text either.
 		if (this.retryNotice && !this.producedOutput && /^\s*\u26A0/u.test(chunk) && chunk.includes(this.retryNotice.detail.slice(0, 40))) {
-			this.#track(chunk);
 			return false;
 		}
 		if (!this.#parseTools) {
@@ -359,6 +358,7 @@ class Translator {
 	}
 
 	#toolCall(call: ParsedToolCall): void {
+		this.#flushAnswer();
 		this.#close();
 		// If the model emitted an agy built-in tool name inside <pi_tool_call> (e.g. read_file / run_command),
 		// transparently map it to the advertised pi counterpart instead of failing with "Tool not found".

@@ -448,6 +448,32 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		if (latest.includes("[SCENARIO:PROBE_FLUSH]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Checking FooT<pi_tool_call name="read">{"path":"README.md"}</pi_tool_call>` },
+			});
+			const timer = setTimeout(() => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 50, outputTokens: 20 } } });
+			}, 5_000);
+			activeCancels.set(sid, () => {
+				clearTimeout(timer);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:HTTP_WARNING]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: "⚠ HTTP (code 404): the requested page was not found. Check the URL and retry." },
+			});
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 18 } } });
+			return;
+		}
+
 		if (latest.includes("[SCENARIO:UNKNOWN_UPDATE]")) {
 			sendUpdate(sid, { sessionUpdate: "session_info_update", title: "Unknown to the bridge", extra: { nested: true } });
 			sendUpdate(sid, {
@@ -496,6 +522,12 @@ rl.on("line", (line) => {
 		if (latest.includes("Harness check:")) {
 			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Completed after nudge." } });
 			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 12 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:EMPTY_AFTER_TOOL]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking after the tool result." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 40 } } });
 			return;
 		}
 
