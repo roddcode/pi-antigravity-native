@@ -10,8 +10,10 @@
 pnpm install                  # install devDependencies (zero runtime deps)
 pnpm exec tsc --noEmit              # strict TypeScript check
 node --test tests/*.test.ts   # unit, concurrency, and fake-ACP integration tests
+PI_AGY_QUALIFY=1 node --test tests/live-qualification.test.ts   # opt-in, real signed-in agy, spends quota
 node compat/probe-cli.ts      # free live drift probe against installed `agy` (0 tokens)
 npm pack --dry-run            # verify published tarball contents
+npm pack --json               # filename, files, shasum (SHA-1) and integrity (SHA-512)
 ```
 
 ## Non-obvious constraints
