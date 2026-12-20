@@ -242,6 +242,8 @@ test("describeModels: opaque ids, new levels and removed entries follow the hand
 	assert.equal(thoughtLevelFor(piModel, "max"), "max");
 	// Pi-side metadata uses one host default, never a branch on a commercial model name.
 	assert.equal(piModel.contextWindow, 1_000_000);
+	assert.equal(piModel.maxTokens, 64_000);
+	assert.deepEqual(piModel.input, ["text", "image"]);
 	assert.equal(toPiModel(future!, 77_777).contextWindow, 77_777);
 	assert.equal(full.find((descriptor) => descriptor.id === "acme-legacy")?.levels.length, 0);
 

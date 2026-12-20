@@ -272,7 +272,8 @@ test("ACP fidelity: reuse and fork require a matching contract and skip awaiting
 		};
 		const first = await runtime.pool.acquire(base);
 		const source = first.acpSessionId;
-		await first.finish({ reusable: true, chain: ["contract-A", "u1", "answer1"], awaitingTool: true });
+		// Finish idle (awaitingTool false) so the changed-contract request below is genuinely rejected by the chain check.
+		await first.finish({ reusable: true, chain: ["contract-A", "u1", "answer1"] });
 
 		const changed = await runtime.pool.acquire({
 			...base,
@@ -288,10 +289,22 @@ test("ACP fidelity: reuse and fork require a matching contract and skip awaiting
 			await changed.finish({ reusable: false });
 		}
 
+		const active = await runtime.pool.acquire({
+			...base,
+			chain: ["contract-A", "u1", "answer1", "u2"],
+			latestCount: 1,
+		});
+		try {
+			assert.equal(active.reused, true);
+			assert.equal(active.acpSessionId, source);
+		} finally {
+			await active.finish({ reusable: true, chain: ["contract-A", "u1", "answer1", "u2"], awaitingTool: true });
+		}
+
 		const pending = await runtime.pool.acquire({
 			...base,
 			piSessionId: "pi-c",
-			chain: ["contract-A", "u1", "answer1", "u2"],
+			chain: ["contract-A", "u1", "answer1", "u2", "u3"],
 			latestCount: 1,
 		});
 		try {
@@ -304,7 +317,7 @@ test("ACP fidelity: reuse and fork require a matching contract and skip awaiting
 
 		const same = await runtime.pool.acquire({
 			...base,
-			chain: ["contract-A", "u1", "answer1", "u2"],
+			chain: ["contract-A", "u1", "answer1", "u2", "u3"],
 			latestCount: 1,
 		});
 		try {
