@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, Message, Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
+import { AcpProcess } from "../src/acp/connection.ts";
 import { makeStreamAgy } from "../src/stream.ts";
 import { toPiModels } from "../src/model-catalog.ts";
 
@@ -181,6 +182,38 @@ test("ACP fidelity: reasoning-only end_turn gets one visible-answer recovery in 
 		if (done?.type !== "done") return;
 		assert.equal(textOf(done.message), "Recovered visible answer.");
 	});
+});
+
+test("ACP fidelity: notifications batched with session/resume are buffered after a prior close", async () => {
+	const cwd = await mkdtemp(path.join(os.tmpdir(), "agy-resume-early-"));
+	const proc = AcpProcess.start({
+		command: process.execPath,
+		args: [FAKE_ACP],
+		cwd,
+		env: { ...process.env, FAKE_ACP_RESUME_ANY: "1", FAKE_ACP_RESUME_EARLY_USAGE: "1" },
+		controlTimeoutMs: 5_000,
+	});
+	try {
+		await proc.initialize();
+		const created = await proc.newSession({ cwd });
+		const sessionId = created.sessionId as string;
+		assert.ok(sessionId);
+		await proc.closeSession(sessionId);
+		const resumed = await proc.resumeSession({ sessionId, cwd });
+		const updates: Array<{ sessionUpdate?: string; size?: number }> = [];
+		const off = proc.listen(resumed.sessionId as string, (update) => updates.push(update));
+		try {
+			assert.ok(
+				updates.some((update) => update.sessionUpdate === "usage_update" && update.size === 1048576),
+				"the early resume notification is delivered instead of dropped by the closed-session marker",
+			);
+		} finally {
+			off();
+		}
+	} finally {
+		await proc.dispose();
+		await rm(cwd, { recursive: true, force: true });
+	}
 });
 
 test("ACP fidelity: a requested config option the server reports as unchanged fails the turn", async () => {

@@ -260,6 +260,9 @@ export class AcpProcess {
 	 *  new process, after session/close, and keeps the session's appended system prompt; an unknown id fails with
 	 *  "Failed to read session". The result has the same shape as session/new. */
 	async resumeSession(params: { sessionId: string; cwd: string }): Promise<AcpNewSessionResult> {
+		// A persisted session can be resumed in the same process after session/close; notifications buffered with this
+		// response must be accepted again before the caller has a listener for the id.
+		this.#closedSessions.delete(params.sessionId);
 		const result = (await this.#rpc.request("session/resume", { sessionId: params.sessionId, cwd: params.cwd, mcpServers: [] })) as
 			| AcpNewSessionResult
 			| undefined;

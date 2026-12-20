@@ -260,12 +260,19 @@ rl.on("line", (line) => {
 		resumeCalls += 1;
 		const sessionId = params?.sessionId;
 		// Real agy answers a conversation it cannot read with "Failed to read session".
-		if (!conversationDbPath(sessionId)) {
+		if (process.env.FAKE_ACP_RESUME_ANY !== "1" && !conversationDbPath(sessionId)) {
 			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "Failed to read session" } });
 			return;
 		}
 		const state = sessionState("resume");
 		sessions.set(sessionId, state);
+		if (process.env.FAKE_ACP_RESUME_EARLY_USAGE === "1") {
+			process.stdout.write(
+				`${JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions(state) } })}\n` +
+					`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 0, size: 1048576 } } })}\n`,
+			);
+			return;
+		}
 		send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: configOptions(state) } });
 		return;
 	}
