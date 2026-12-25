@@ -2,6 +2,19 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.4.0] - Unreleased
+
+### Added
+- **Guided first run (`/agy-native setup`):** checks that `agy` is found, the handshake and sign-in work, models are discovered and quota when available. It prints one pass/fail line per step, stops at the first failure with the exact next action, spends no model turn and works without a TUI. Quota failing or being unavailable is informational and never fails setup. It appears in completions and help.
+- **Spanish README:** `README.es.md` mirrors `README.md`, with language links at the top of both files, and ships in the npm tarball.
+- **Gallery image:** `README.md` displays a hero image and `package.json` declares `pi.image` with its public URL.
+
+### Changed
+- **README structure:** the README now leads with what the package is, install and a three-step quickstart, followed by capabilities, subagent use, a complete command table, troubleshooting and terms. The ACP integration details moved to `docs/HOW-IT-WORKS.md`; caching measurements and compatibility evidence remain in `docs/COMPATIBILITY.md`, reusing the existing matrix.
+
+### Fixed
+- **User-facing messages:** messages that named `/agy-bridge` now name `/agy-native` (`pi-antigravity-native` as the product name), and upgrade guidance that pointed to the missing `UPGRADING.md` now points to `ARCHITECTURE.md`.
+
 ## [0.3.1] - 2026-12-25
 
 ### Fixed

@@ -1,0 +1,93 @@
+# How It Works
+
+`pi-antigravity-native` registers an `agy` provider in Pi and talks to Google's
+official `agy acp` process over ACP (JSON-RPC 2.0 on stdio). Pi keeps the agent
+loop, tools, approvals, history and extensions; `agy` is only the model backend.
+For module boundaries, lifecycle details, invariants and known gaps see
+[ARCHITECTURE.md](../ARCHITECTURE.md). For the full empirical matrix see
+[COMPATIBILITY.md](COMPATIBILITY.md).
+
+## Models and sessions
+
+Models and reasoning levels come from the ACP handshake (`initialize` and
+`session/new`) instead of a bundled catalog, so a release that reports Gemini
+Helium or different levels is usable without a bridge change.
+
+A warm session is reused only while Pi's transcript extends the prefix `agy`
+already holds. A persisted session reattaches with `session/resume` without
+replaying history. When a forked Pi session needs the same context, the bridge
+copies an idle matching `agy` session with `session/fork` if the handshake
+advertises it.
+
+## Tool calls and Pi ownership
+
+Tool calls use a visible-text protocol that accepts bare-tag envelopes and
+repaired JSON. A reply that claims tool work after a tool result without making
+a call, after at least `PI_AGY_PHANTOM_TOKENS` hidden reasoning tokens (32,000
+by default), is flagged and nudged once. A reasoning-only or empty reply gets
+one bounded same-session recovery.
+
+On the first complete tool call the bridge sends `session/cancel`, finishes the
+Pi stream with `stopReason: "toolUse"`, and returns the session to the pool. Pi
+runs the tool with its own approvals, cards and hooks; no turn is parked and no
+180-second MCP timeout applies. Reasoning streams through
+`agent_thought_chunk` as Pi `thinking_start` / `thinking_delta` /
+`thinking_end`, so thinking folds behave as they do with any other provider.
+Image inputs travel as ACP image blocks with SHA-256 digests, so warm session
+reuse survives a pasted screenshot.
+
+## Prompt data plane vs agy control plane
+
+Prompts matching `/^\s*\//` route as ACP `embeddedContext` `text/plain`
+resource blocks (`pi://user-message.txt`) with unchanged bytes: no zero-width
+characters, escaping or prefixes. This was verified live on `agy 1.6.4` warm
+`/usage` (`in=2,166`, `cacheRead=10,376`, `out=136`, not intercepted). When
+`embeddedContext` is false, prompts fall back verbatim to `text` blocks and
+`agy`'s own slash-command dispatch remains outside the bridge's control.
+
+## Quota
+
+Quota comes from the free `agy usage --json` command for the default Google
+sign-in account. On the versions measured so far (`1.5.25`, `1.5.26`, `1.6.1`
+and `1.6.4`), it runs no turn and reports the default Google account's 5-hour
+and weekly windows, answering even while the quota is exhausted. Gentle Shell
+shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip
+and warnings at 20% and 0%. `/usage` over ACP returns human-readable text, so it
+is not parsed.
+
+An extra account or an explicit API-key account reports quota as unavailable,
+because `agy usage` cannot address it, and one account's quota is never shown
+under another account's name. In API-key mode the key you configure is stored
+in that account's own directory and is never logged. The extension never reads,
+stores or forwards the Google OAuth credentials of your sign-in.
+
+## Prompt caching
+
+Caching belongs to the upstream provider; the adapter preserves the prefix it
+sends. The exact measurements and caveats, including `session/fork` serving its
+first forked turn uncached and `session/resume` cache behavior across a process
+restart not being separately isolated, are recorded in
+[COMPATIBILITY.md](COMPATIBILITY.md). These are input-token measurements
+reported by `agy`, not a promise of total cost or latency reductions.
+
+## Runtime conditions
+
+`agy` must be installed and signed in. Sessions run in its default-agent mode
+(`agentScript=false`), so they cost what the CLI charges for a normal session.
+Media support stops at what Pi's message types can carry (text and images
+today); `agy` advertises audio, but Pi cannot produce it, and PDF or video are
+not ACP prompt capabilities used here.
+
+`agy`'s shared local server (`agy server`) serves the interactive CLI and Agent
+View; `agy acp` has no attach flag, so the bridge keeps its own single-process
+session pool whose warm sessions are reused while the transcript prefix matches.
+
+## Failures and lifecycle
+
+A classified failure carries a stable `code` in `AssistantMessage.diagnostics`
+beside the readable message, so a `/bug` report names what happened instead of
+quoting a sentence. Extra accounts register their own providers (`agy-<alias>`),
+so a model list can span accounts. Process trees, atomic writes and PID-checked
+conversation locks are implemented against Node 22+ built-ins, `taskkill /T` on
+Windows and process groups on POSIX; there are zero direct runtime npm
+dependencies, and the only peers are the Pi packages the host already provides.
