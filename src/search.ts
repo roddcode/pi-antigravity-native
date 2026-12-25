@@ -181,34 +181,21 @@ function buildPromptText(query: string, instruction: string | undefined): string
 	return lines.join("\n");
 }
 
+/** Acquire a lease, or reject as soon as `signal` aborts. The pool cannot cancel an acquisition, so a lease that
+ *  arrives after the abort is finished here, once, and a failed close is contained. */
 function acquireWithSignal(pool: SessionPool, request: SessionRequest, signal: AbortSignal): Promise<Lease> {
-	const acquiring = pool.acquire(request);
-	const discardLate = (): void => {
-		void acquiring.then(
-			(lease) => lease.finish({ reusable: false }),
-			() => undefined,
-		);
-	};
-	if (signal.aborted) {
-		discardLate();
-		return Promise.reject(signal.reason ?? abortError());
-	}
 	return new Promise<Lease>((resolve, reject) => {
-		const onAbort = (): void => {
-			signal.removeEventListener("abort", onAbort);
-			discardLate();
-			reject(signal.reason ?? abortError());
-		};
+		const onAbort = (): void => reject(signal.reason ?? abortError());
+		if (signal.aborted) {
+			onAbort();
+			return;
+		}
 		signal.addEventListener("abort", onAbort, { once: true });
-		acquiring.then(
+		pool.acquire(request).then(
 			(lease) => {
 				signal.removeEventListener("abort", onAbort);
-				if (signal.aborted) {
-					void lease.finish({ reusable: false });
-					reject(signal.reason ?? abortError());
-					return;
-				}
-				resolve(lease);
+				if (signal.aborted) void Promise.resolve(lease.finish({ reusable: false })).catch(() => undefined);
+				else resolve(lease);
 			},
 			(error: unknown) => {
 				signal.removeEventListener("abort", onAbort);
@@ -216,6 +203,45 @@ function acquireWithSignal(pool: SessionPool, request: SessionRequest, signal: A
 			},
 		);
 	});
+}
+
+/** Splits streamed message text into answer text and agy's backend notices, which can arrive in fragments. `notice` is
+ *  the last one with no answer text after it: agy gave up there, while text after a notice means a retry worked. */
+class SearchAnswerReader {
+	notice: ApiRetryNotice | undefined;
+	#partial = "";
+	readonly #emit: (text: string) => void;
+
+	constructor(emit: (text: string) => void) {
+		this.#emit = emit;
+	}
+
+	push(chunk: string): void {
+		this.#partial += chunk;
+		for (let end = this.#partial.indexOf("\n"); end >= 0; end = this.#partial.indexOf("\n")) {
+			this.#line(this.#partial.slice(0, end + 1));
+			this.#partial = this.#partial.slice(end + 1);
+		}
+		// Hold back only what may still become a notice line.
+		if (!/^\s*(?:\u26A0|$)/u.test(this.#partial) || this.#partial.length > MAX_ANSWER_CHARS) this.flush();
+	}
+
+	flush(): void {
+		if (this.#partial) this.#line(this.#partial);
+		this.#partial = "";
+	}
+
+	#line(text: string): void {
+		const notice = parseApiRetryNotice(text);
+		if (notice) {
+			this.notice = notice;
+			return;
+		}
+		// After its last retry agy repeats the same error on one more warning line.
+		if (this.notice && /^\s*\u26A0/u.test(text) && text.includes(this.notice.detail.slice(0, 40))) return;
+		if (text.trim()) this.notice = undefined;
+		this.#emit(text);
+	}
 }
 
 async function performSearch(
@@ -278,7 +304,11 @@ async function performSearch(
 		let answerTruncated = false;
 		let completedSearch = false;
 		let otherTool: string | undefined;
-		let retryNotice: ApiRetryNotice | undefined;
+		const reader = new SearchAnswerReader((text) => {
+			const remaining = Math.max(0, MAX_ANSWER_CHARS - answer.length);
+			answer += text.slice(0, remaining);
+			if (text.length > remaining) answerTruncated = true;
+		});
 		const searchIds = new Set<string>();
 		const updateText: TextCollector = { chunks: [], chars: 0 };
 
@@ -303,14 +333,7 @@ async function performSearch(
 				case "agent_message_chunk": {
 					const chunk = typeof update.content?.text === "string" ? update.content.text : "";
 					if (!chunk) break;
-					const notice = parseApiRetryNotice(chunk);
-					if (notice) {
-						retryNotice = notice;
-						break;
-					}
-					const remaining = MAX_ANSWER_CHARS - answer.length;
-					if (remaining > 0) answer += chunk.slice(0, remaining);
-					if (chunk.length > Math.max(0, remaining)) answerTruncated = true;
+					reader.push(chunk);
 					break;
 				}
 				case "tool_call": {
@@ -361,6 +384,10 @@ async function performSearch(
 		}
 		if (first.kind === "giveup") throw new Error("google_search: agy did not finish the search turn");
 		if (first.kind === "error") throw first.error;
+		reader.flush();
+		const notice = reader.notice;
+		if (notice?.exhausted) throw exhaustedError(notice, "google_search");
+		if (notice) throw normalizeAgyError(new Error(`Antigravity API error after ${notice.attempt} attempts: ${notice.detail}`));
 		const stopReason = first.result.stopReason;
 		if (stopReason !== "end_turn") {
 			throw new Error(`google_search: agy ended the search with stop reason "${stopReason ?? "missing"}"`);
@@ -369,13 +396,7 @@ async function performSearch(
 			throw new Error("google_search: agy answered without a completed search_web call; refusing to return an ungrounded answer");
 		}
 		const answerText = answer.trim();
-		if (!answerText) {
-			if (retryNotice) {
-				if (retryNotice.exhausted) throw exhaustedError(retryNotice, "google_search");
-				throw normalizeAgyError(new Error(`Antigravity API error after ${retryNotice.attempt} attempts: ${retryNotice.detail}`));
-			}
-			throw new Error("google_search: agy completed search_web but returned no answer");
-		}
+		if (!answerText) throw new Error("google_search: agy completed search_web but returned no answer");
 		if (isExecutorNotice(answerText)) throw executorNoticeError(answerText);
 		if (isBilledAgyNotice(answerText)) throw normalizeAgyError(new Error(answerText));
 
@@ -531,6 +552,8 @@ export class SearchToolController {
 	}
 
 	#deactivate(): void {
+		// Another extension may own the active tool of this name; only the one registered here is ours to hide.
+		if (!this.#registered) return;
 		const active = this.#pi.getActiveTools?.();
 		if (Array.isArray(active) && active.includes("google_search") && typeof this.#pi.setActiveTools === "function") {
 			this.#pi.setActiveTools(active.filter((name) => name !== "google_search"));

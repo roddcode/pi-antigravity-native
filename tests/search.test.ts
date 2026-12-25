@@ -673,5 +673,65 @@ test("google_search: a conflicting google_search from another extension fails en
 			false,
 			"startup does not register over another extension's tool",
 		);
+		duplicate.host.active.push("google_search");
+		await duplicate.command("search off");
+		assert.ok(duplicate.host.active.includes("google_search"), "search off leaves another extension's tool active");
 	});
+});
+
+test("google_search: a pending backend notice is reported as quota, and a recovered one is not", async () => {
+	await withHome(async (session) => {
+		const host = await session.boot();
+		const tool = await enableSearch(host);
+		for (const mode of ["EARLY", "LATE"]) {
+			await assert.rejects(
+				tool.execute(`call-notice-${mode}`, { query: `[SCENARIO:SEARCH_NOTICE_${mode}]` }, undefined, undefined, toolCtx),
+				/quota exceeded.*RESOURCE_EXHAUSTED/,
+				mode,
+			);
+		}
+		const result = await tool.execute("call-notice-ok", { query: "[SCENARIO:SEARCH_NOTICE_RECOVERED]" }, undefined, undefined, toolCtx);
+		const text = textOf(result.content as Array<{ type: string; text?: string }>);
+		assert.match(text, /Recovered answer\./);
+		assert.doesNotMatch(text, /API error/);
+	});
+});
+
+test("google_search: a lease that arrives after an abort is finished once and its close failure is contained", async () => {
+	let deliver: (lease: unknown) => void = () => undefined;
+	let acquired: () => void = () => undefined;
+	const acquiring = new Promise<void>((resolve) => (acquired = resolve));
+	let finished = 0;
+	const runtime = {
+		config: { searchTimeoutMs: 5_000, cancelGraceMs: 10 },
+		decorateError: (message: string) => message,
+		pool: {
+			discover: async () => ({ configOptions: [{ id: "model", currentValue: "gemini-4-neon" }] }),
+			acquire: () => {
+				acquired();
+				return new Promise((resolve) => (deliver = resolve));
+			},
+		},
+	} as unknown as AgyRuntime;
+	const controller = new AbortController();
+	const work = runGoogleSearch(runtime, { query: "late lease" }, controller.signal);
+	await acquiring;
+	controller.abort();
+	await assert.rejects(work, /aborted/);
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+	process.on("unhandledRejection", onUnhandled);
+	try {
+		deliver({
+			finish: async () => {
+				finished += 1;
+				throw new Error("close failed");
+			},
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	} finally {
+		process.off("unhandledRejection", onUnhandled);
+	}
+	assert.equal(finished, 1);
+	assert.deepEqual(unhandled, []);
 });

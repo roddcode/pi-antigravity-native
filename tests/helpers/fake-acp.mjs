@@ -531,6 +531,21 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		// A backend notice streamed in fragments: before any search completes, after partial answer text, or recovered from.
+		const noticeMode = /\[SCENARIO:SEARCH_NOTICE_(EARLY|LATE|RECOVERED)\]/.exec(latest)?.[1];
+		if (noticeMode) {
+			const say = (text) => sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+			if (noticeMode !== "EARLY") {
+				sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_search_fixed", name: "search_web", status: "completed", kind: "search" });
+			}
+			if (noticeMode === "LATE") say("Partial answer");
+			say("\n\u26A0 API error (att");
+			say("empt 2): RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n");
+			if (noticeMode === "RECOVERED") say("Recovered answer.");
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+			return;
+		}
+
 		if (latest.includes("[SCENARIO:SEARCH_NO_COMPLETION]")) {
 			sendUpdate(sid, {
 				sessionUpdate: "tool_call",
