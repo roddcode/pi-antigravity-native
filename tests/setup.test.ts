@@ -1,0 +1,280 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { AccountManager } from "../src/account-manager.ts";
+import { AgyRuntime } from "../src/runtime.ts";
+import { apiKeyPathsFor, DEFAULT_ACCOUNT } from "../src/accounts.ts";
+import agyBridgeExtension, { handle } from "../src/index.ts";
+import { describeQuota } from "../src/setup.ts";
+import type { SetupDeps } from "../src/setup.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FAKE_ACP = path.resolve(HERE, "helpers", "fake-acp.mjs");
+const SRC = path.resolve(HERE, "..", "src");
+const MISSING_COMMAND = "pi-antigravity-native-missing-agy";
+
+async function sourceFiles(dir: string): Promise<string[]> {
+	const entries = await readdir(dir, { withFileTypes: true });
+	const files: string[] = [];
+	for (const entry of entries) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) files.push(...(await sourceFiles(full)));
+		else if (entry.isFile()) files.push(full);
+	}
+	return files;
+}
+
+async function withManager(
+	run: (manager: AccountManager, home: string) => Promise<void>,
+	options: { env?: Record<string, string>; apiKey?: boolean } = {},
+): Promise<void> {
+	const home = await mkdtemp(path.join(os.tmpdir(), "agy-setup-test-"));
+	const env = {
+		PI_AGY_COMMAND: process.execPath,
+		PI_AGY_HOME: home,
+		PI_AGY_RESUME: "0",
+		...options.env,
+	};
+	const runtime = new AgyRuntime({
+		env,
+		pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, ...env } },
+	});
+	const manager = new AccountManager({
+		host: { registerProvider: () => undefined, unregisterProvider: () => undefined },
+		defaultRuntime: runtime,
+	});
+	manager.registerDefault();
+	try {
+		if (options.apiKey) {
+			await writeFile(apiKeyPathsFor(home, DEFAULT_ACCOUNT).apiKeyFile, "AIzaSyntheticSetupKey0000001\n", "utf8");
+		}
+		await run(manager, home);
+	} finally {
+		await manager.dispose();
+		await rm(home, { recursive: true, force: true });
+	}
+}
+
+async function runSetupCommand(
+	manager: AccountManager,
+	setupDeps?: Partial<SetupDeps>,
+): Promise<{ text: string; level: string | undefined }> {
+	const notices: Array<{ message: string; level?: string }> = [];
+	const ctx = {
+		mode: "rpc",
+		hasUI: false,
+		ui: { notify: (message: string, level?: string) => notices.push({ message, level }) },
+	} as unknown as ExtensionCommandContext;
+	const say = (message: string, level?: string): void => {
+		notices.push({ message, level });
+	};
+	await handle(manager, "setup", ctx, say as Parameters<typeof handle>[3], setupDeps ? { setupDeps } : undefined);
+	assert.equal(notices.length, 1, `one setup report:\n${notices.map((notice) => notice.message).join("\n---\n")}`);
+	return { text: notices[0]!.message, level: notices[0]!.level };
+}
+
+test("copy: no string in src/ names /agy-bridge or UPGRADING.md", async () => {
+	const files = await sourceFiles(SRC);
+	assert.ok(files.length > 0, "src has source files");
+	const hits: string[] = [];
+	for (const file of files) {
+		const text = await readFile(file, "utf8");
+		for (const needle of ["/agy-bridge", "UPGRADING.md"]) {
+			if (text.includes(needle)) hits.push(`${path.relative(SRC, file)} names ${needle}`);
+		}
+	}
+	assert.deepEqual(hits, []);
+});
+
+test("setup: success names a model, shows quota and points to /model", async () => {
+	await withManager(async (manager) => {
+		const { text, level } = await runSetupCommand(manager, {
+			quota: async () => ({ available: true, text: "agy · gemini 42% · 88% week" }),
+		});
+		assert.equal(level, "info");
+		assert.equal(
+			text,
+			[
+				"pi-antigravity-native setup (default account)",
+				"PASS agy found",
+				"PASS handshake and sign-in",
+				"PASS models discovered: 2 (gemini-4-neon, claude-opus-5-5)",
+				"PASS quota: agy · gemini 42% · 88% week",
+				"Setup complete. Choose a model with /model (for example agy/gemini-4-neon).",
+			].join("\n"),
+		);
+	});
+});
+
+test("setup: missing agy stops at step 1 with the install action", async () => {
+	await withManager(
+		async (manager) => {
+			const { text, level } = await runSetupCommand(manager);
+			assert.equal(level, "error");
+			assert.equal(
+				text,
+				[
+					"pi-antigravity-native setup (default account)",
+					`FAIL agy found: agy was not found (command "${MISSING_COMMAND}"); install the Antigravity CLI or set PI_AGY_COMMAND`,
+					"Next: install the Antigravity CLI, then run /agy-native setup again.",
+				].join("\n"),
+			);
+		},
+		{ env: { PI_AGY_COMMAND: MISSING_COMMAND } },
+	);
+});
+
+test("setup: signed out stops at sign-in failure with the agy sign-in action", async () => {
+	await withManager(
+		async (manager) => {
+			const { text, level } = await runSetupCommand(manager);
+			assert.equal(level, "error");
+			assert.equal(
+				text,
+				[
+					"pi-antigravity-native setup (default account)",
+					"PASS agy found",
+					"FAIL handshake and sign-in: agy authentication required (not logged in); run `agy` once to sign in. agy authentication required (not logged in)",
+					"Next: run `agy` once to sign in, then run /agy-native setup again.",
+				].join("\n"),
+			);
+		},
+		{ env: { FAKE_ACP_SIGNED_OUT: "1" } },
+	);
+});
+
+test("setup: no models stops at step 3 with the doctor action", async () => {
+	await withManager(
+		async (manager) => {
+			const { text, level } = await runSetupCommand(manager);
+			assert.equal(level, "error");
+			assert.equal(
+				text,
+				[
+					"pi-antigravity-native setup (default account)",
+					"PASS agy found",
+					"PASS handshake and sign-in",
+					"FAIL models discovered: agy reported no models",
+					"Next: run /agy-native doctor.",
+				].join("\n"),
+			);
+		},
+		{ env: { FAKE_ACP_NO_MODELS: "1" } },
+	);
+});
+
+test("setup: quota failure and unavailability are informational and never fail setup", async () => {
+	await withManager(async (manager) => {
+		const failed = await runSetupCommand(manager, {
+			quota: async () => {
+				throw new Error("agy usage exited with code 1");
+			},
+		});
+		assert.equal(failed.level, "info");
+		assert.equal(
+			failed.text,
+			[
+				"pi-antigravity-native setup (default account)",
+				"PASS agy found",
+				"PASS handshake and sign-in",
+				"PASS models discovered: 2 (gemini-4-neon, claude-opus-5-5)",
+				"INFO quota unavailable: agy usage exited with code 1",
+				"Setup complete. Choose a model with /model (for example agy/gemini-4-neon).",
+			].join("\n"),
+		);
+		const unavailable = await runSetupCommand(manager, {
+			quota: async () => ({ available: false, text: "an API-key account has no subscription quota" }),
+		});
+		assert.equal(unavailable.level, "info");
+		assert.equal(
+			unavailable.text,
+			[
+				"pi-antigravity-native setup (default account)",
+				"PASS agy found",
+				"PASS handshake and sign-in",
+				"PASS models discovered: 2 (gemini-4-neon, claude-opus-5-5)",
+				"INFO quota unavailable: an API-key account has no subscription quota",
+				"Setup complete. Choose a model with /model (for example agy/gemini-4-neon).",
+			].join("\n"),
+		);
+	});
+});
+
+test("setup: appears in completions and help", async () => {
+	const home = await mkdtemp(path.join(os.tmpdir(), "agy-setup-extension-"));
+	const saved = new Map<string, string | undefined>();
+	for (const name of ["PI_AGY_HOME", "PI_AGY_COMMAND", "PI_AGY_RESUME", "PI_AGY_ACCOUNTS"]) {
+		saved.set(name, process.env[name]);
+	}
+	process.env.PI_AGY_HOME = home;
+	process.env.PI_AGY_COMMAND = MISSING_COMMAND;
+	process.env.PI_AGY_RESUME = "0";
+	delete process.env.PI_AGY_ACCOUNTS;
+	const commands = new Map<
+		string,
+		{
+			getArgumentCompletions?: (prefix: string) => Array<{ value?: string }> | null;
+			handler: (args: string, ctx: unknown) => Promise<void>;
+		}
+	>();
+	const pi = {
+		events: { emit: () => undefined },
+		on: () => () => undefined,
+		registerCommand: (
+			name: string,
+			options: {
+				getArgumentCompletions?: (prefix: string) => Array<{ value?: string }> | null;
+				handler: (args: string, ctx: unknown) => Promise<void>;
+			},
+		) => {
+			commands.set(name, options);
+		},
+		registerProvider: () => undefined,
+		unregisterProvider: () => undefined,
+	} as unknown as ExtensionAPI;
+	try {
+		await agyBridgeExtension(pi);
+		const command = commands.get("agy-native");
+		assert.ok(command, "/agy-native is registered");
+		const completions = command.getArgumentCompletions?.("set") ?? [];
+		assert.ok(
+			completions.some((item) => item.value === "setup"),
+			`setup is a completion:\n${JSON.stringify(completions)}`,
+		);
+		const notices: string[] = [];
+		const ctx = {
+			mode: "rpc",
+			hasUI: false,
+			ui: { notify: (message: string) => notices.push(message) },
+		} as unknown as ExtensionCommandContext;
+		await command.handler("help", ctx);
+		assert.equal(notices.length, 1, "one help report");
+		assert.match(notices[0]!, /\bsetup\b/);
+		assert.match(notices[0]!, /Guided first run/);
+	} finally {
+		for (const [name, value] of saved) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("setup: quota line names each group and window, and skips disabled windows", () => {
+	const bucket = (window: string, remainingFraction: number, disabled = false) => ({ name: window, window, remainingFraction, disabled });
+	assert.equal(
+		describeQuota({
+			source: "reported",
+			fetchedAt: 0,
+			groups: [
+				{ name: "Gemini Models", buckets: [bucket("5h", 0.479), bucket("weekly", 0.43)] },
+				{ name: "Claude and GPT models", buckets: [bucket("weekly", 1), bucket("5h", 1, true)] },
+			],
+		}),
+		"Gemini Models 47% left (5h), 43% left (weekly); Claude and GPT models 100% left (weekly)",
+	);
+});

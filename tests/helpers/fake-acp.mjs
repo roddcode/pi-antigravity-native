@@ -223,10 +223,18 @@ rl.on("line", (line) => {
 	}
 
 	if (method === "session/new") {
+		if (process.env.FAKE_ACP_SIGNED_OUT === "1") {
+			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "agy authentication required (not logged in)" } });
+			return;
+		}
 		// Random like agy's own ids: a new process must never mint the id a previous process's store already holds.
 		const sessionId = randomUUID();
 		const state = sessionState("new");
 		sessions.set(sessionId, state);
+		if (process.env.FAKE_ACP_NO_MODELS === "1") {
+			send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: [] } });
+			return;
+		}
 		const result = {
 			jsonrpc: "2.0",
 			id,

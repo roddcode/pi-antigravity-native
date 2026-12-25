@@ -263,7 +263,7 @@ export class AgyRuntime {
 							if (!key) {
 								throw new AgyError(
 									"auth",
-									`agy authentication required (not logged in): the stored Gemini API key for ${this.#account ? `account ${this.#account.id}` : "the default account"} is gone; set it again in /agy-bridge menu or remove it to use the Google login`,
+									`agy authentication required (not logged in): the stored Gemini API key for ${this.#account ? `account ${this.#account.id}` : "the default account"} is gone; set it again in /agy-native menu or remove it to use the Google login`,
 								);
 							}
 							return { ...googleEnv, GEMINI_API_KEY: key };
@@ -313,7 +313,7 @@ export class AgyRuntime {
 						assertUsable(report);
 					} catch (error) {
 						if (error instanceof AgyCompatError) {
-							throw new AgyError("compat", `pi-agy-bridge is unavailable: ${error.message}`, { cause: error });
+							throw new AgyError("compat", `pi-antigravity-native is unavailable: ${error.message}`, { cause: error });
 						}
 						throw error;
 					}
@@ -347,7 +347,7 @@ export class AgyRuntime {
 		// "unusable" hint is recorded for an ordinary reset.
 		const resolved = identity.fileStorage || identity.email !== undefined || identity.signedOut;
 		if (sessionFailure !== undefined && !resolved) throw sessionFailure;
-		const login = `run /agy-bridge login ${account.id}`;
+		const login = `run /agy-native login ${account.id}`;
 		const fail = (kind: "auth" | "compat", message: string): never => {
 			this.#identity = { at: Date.now(), identity, ok: false, message };
 			this.trace(`identity: FAILED ${message}`);
@@ -364,7 +364,7 @@ export class AgyRuntime {
 			);
 		}
 		if (!identity.fileStorage) {
-			fail("compat", `pi-agy-bridge is unavailable: agy did not switch to per-account token storage for account ${account.id}, so it would use the default login (see UPGRADING.md)`);
+			fail("compat", `pi-antigravity-native is unavailable: agy did not switch to per-account token storage for account ${account.id}, so it would use the default login (see ARCHITECTURE.md, "Upgrading agy baselines")`);
 		}
 		if (!identity.email) {
 			fail("auth", `agy authentication required (not logged in) for account ${account.id}; ${login}`);
@@ -388,7 +388,7 @@ export class AgyRuntime {
 			return { available: false, reason: `agy was not found (command "${this.config.command}"); install the Antigravity CLI or set PI_AGY_COMMAND` };
 		}
 		if (this.authMode === "api-key" && !(await this.resolveApiKey())) {
-			return { available: false, reason: "the stored Gemini API key is gone: set it again in /agy-bridge menu" };
+			return { available: false, reason: "the stored Gemini API key is gone: set it again in /agy-native menu" };
 		}
 		const state = await readState(this.stateDir);
 		const bad = state.unusable;
@@ -405,8 +405,8 @@ export class AgyRuntime {
 		const key = `${report.agyVersion}:${report.versionStatus}`;
 		if (this.#noticed.has(key)) return;
 		this.#noticed.add(key);
-		const lines = [`pi-agy-bridge: agy ${report.agyVersion || "(unknown version)"} is ${report.versionStatus}.`, ...report.warnings];
-		lines.push("Run /agy-bridge doctor for details; see UPGRADING.md in the package to refresh the compatibility baseline.");
+		const lines = [`pi-antigravity-native: agy ${report.agyVersion || "(unknown version)"} is ${report.versionStatus}.`, ...report.warnings];
+		lines.push("Run /agy-native doctor for details; see ARCHITECTURE.md, \"Upgrading agy baselines\", to refresh the compatibility baseline.");
 		this.onNotice?.(lines.join(" "), "warning");
 	}
 

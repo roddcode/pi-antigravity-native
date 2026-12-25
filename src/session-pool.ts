@@ -248,13 +248,13 @@ export class SessionPool {
 	// ---- process -----------------------------------------------------------------------------------------------
 
 	async #ensureProcess(): Promise<AcpProcess> {
-		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-agy-bridge is shut down");
+		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-antigravity-native is shut down");
 		// A quarantined process takes no new work: wait for it to retire, then start its replacement. Waiting here instead
 		// of running a second agy lasts as long as the turns already admitted to it: whatever deadline each of those already
 		// carried (the silence guard, pi's request timeout) ends it. Idle retained sessions were dropped when the drain
 		// began, so they cannot hold it.
 		while (this.#draining) await this.#draining.done;
-		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-agy-bridge is shut down");
+		if (!this.#open) throw new AgyError("exited", "agy is unavailable: pi-antigravity-native is shut down");
 		if (this.#process?.alive) return this.#process;
 		// A start whose generation was bumped (an aborted discovery tore it down, or a reset) is failing on its way out;
 		// joining it would hand this caller "reset while agy was starting". Let it finish, then start afresh.
@@ -333,7 +333,7 @@ export class SessionPool {
 				const offered = (init.authMethods ?? []).map((entry) => entry.id);
 				try {
 					if (!offered.includes(method)) {
-						throw new AgyError("compat", `pi-agy-bridge is unavailable: agy does not offer the ${method} sign-in method (offers ${offered.join(", ") || "none"})`);
+						throw new AgyError("compat", `pi-antigravity-native is unavailable: agy does not offer the ${method} sign-in method (offers ${offered.join(", ") || "none"})`);
 					}
 					await proc.authenticate(method).catch((error: unknown) => {
 						// Only agy's own answer is a verdict on the credentials. A timeout or a process that died is a start failure:
@@ -351,11 +351,11 @@ export class SessionPool {
 			}
 			if (!this.#open) {
 				await proc.dispose();
-				throw new AgyError("exited", "agy is unavailable: pi-agy-bridge is shut down");
+				throw new AgyError("exited", "agy is unavailable: pi-antigravity-native is shut down");
 			}
 			if (generation !== this.#generation) {
 				await proc.dispose();
-				throw new AgyError("spawn", "agy spawn failed: pi-agy-bridge was reset while agy was starting; retry");
+				throw new AgyError("spawn", "agy spawn failed: pi-antigravity-native was reset while agy was starting; retry");
 			}
 			this.#options.onStarted?.(proc);
 			started = true;
@@ -612,7 +612,7 @@ export class SessionPool {
 		}
 	}
 
-	/** Forget cached discovery (after logout/login or `/agy-bridge reset`). */
+	/** Forget cached discovery (after logout/login or `/agy-native reset`). */
 	resetDiscovery(): void {
 		this.#discovery = undefined;
 	}
@@ -1200,7 +1200,7 @@ export class SessionPool {
 		else await proc.dispose();
 	}
 
-	/** Stop the process and forget sessions but stay usable (`/agy-bridge reset`). */
+	/** Stop the process and forget sessions but stay usable (`/agy-native reset`). */
 	async reset(): Promise<void> {
 		this.#generation += 1; // a start in progress will notice and dispose its own process
 		if (this.#idleTimer) clearTimeout(this.#idleTimer);

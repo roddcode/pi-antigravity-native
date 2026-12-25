@@ -543,7 +543,7 @@ export function startLogin(options: {
 			return { ok: false, message: `sign-in did not finish within ${limit}` };
 		}
 		if (!identity.fileStorage) {
-			return { ok: false, message: "agy did not switch to per-account token storage; the account was not isolated (see UPGRADING.md)" };
+			return { ok: false, message: "agy did not switch to per-account token storage; the account was not isolated (see ARCHITECTURE.md, \"Upgrading agy baselines\")" };
 		}
 		if (!identity.email) {
 			const reason = /(?:Error|couldn't log in):?\s*(.+)$/im.exec(transcript)?.[1]?.trim();

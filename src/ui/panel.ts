@@ -1,4 +1,4 @@
-// Full-screen settings/picker panel for /agy-bridge, modelled on pi-advisor's settings overlay so the extension set
+// Full-screen settings/picker panel for /agy-native, modelled on pi-advisor's settings overlay so the extension set
 // shares one keyboard model: ↑↓ move · ←→ pane · Tab section · / search · Enter select · Esc back/close.
 // Two panes (sections | items) at ≥70 columns, one pane below that, a compact card below 40×16.
 
@@ -412,7 +412,7 @@ export async function showPanel(custom: ExtensionContext["ui"]["custom"], view: 
 					return true;
 				},
 			},
-			blocked: { kind: "question", message: clean(view.title) || "pi-agy-bridge" },
+			blocked: { kind: "question", message: clean(view.title) || "pi-antigravity-native" },
 			onHandle: (handle) => handle.focus(),
 		},
 	);

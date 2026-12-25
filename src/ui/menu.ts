@@ -1,6 +1,6 @@
-// /agy-bridge menu: a comprehensive management overlay for accounts, processes and diagnostics.
+// /agy-native menu: a comprehensive management overlay for accounts, processes and diagnostics.
 //
-// Every action here calls the same AccountManager / runtime function as its `/agy-bridge` subcommand, so the menu and
+// Every action here calls the same AccountManager / runtime function as its `/agy-native` subcommand, so the menu and
 // the commands can never drift. In a non-TUI host (RPC, print) the same actions run through ui.select/input/confirm.
 
 import { spawn } from "node:child_process";
@@ -130,10 +130,10 @@ export async function mainView(manager: AccountManager, activeGroup?: string): P
 
 	const help = (id: string, label: string, description: string): void => add({ group: "Help", id: `help:${id}`, label, description });
 	help("keys", "Keys", "↑↓ move · ←→ pane · Tab section · / search all · Enter select · Esc back/close");
-	help("commands", "Commands", "/agy-bridge accounts | add <id> [alias] | login <id> | alias <id> <alias> | enable|disable <id> | remove <id> | check [id] | reset [id] | status | doctor [id] | menu");
+	help("commands", "Commands", "/agy-native setup | accounts | add <id> [alias] | login <id> | alias <id> <alias> | enable|disable <id> | remove <id> | check [id] | reset [id] | status | doctor [id] | menu");
 	help("fallback", "Using accounts in fallback chains", 'e.g. "agy/claude-opus-5-5": ["agy-acct2/claude-opus-4-6-thinking", …] — a quota error parks one provider/model only');
 	help("safety", "Wrong-account protection", "An extra account is used only when agy reports its own token file and the recorded email; otherwise it stops with a sign-in error");
-	help("how", "How it signs in", "Each account runs the real agy CLI (`agy acp`) with that account's own signed-in Google login and folder, the way pi-claude-code runs the Claude Code CLI. pi-agy-bridge never reads or forwards the login.");
+	help("how", "How it signs in", "Each account runs the real agy CLI (`agy acp`) with that account's own signed-in Google login and folder, the way pi-claude-code runs the Claude Code CLI. pi-antigravity-native never reads or forwards the login.");
 	help("apikey", "Optional Gemini API key", "Per account: Enter an account → API key. While a key is set there, that account uses agy's gemini-api-key sign-in (billed per token, Gemini models only); clear it to go back to the Google login. GEMINI_API_KEY from the environment is never used.");
 	help("terms", "Terms of service", "Using several accounts and fallback chains across them is your decision for your plan; see Google's Antigravity terms and FAQ");
 	help("resume", "Conversation resume", "A continued pi session reattaches to agy's stored conversation (ACP session/resume) instead of re-sending history; PI_AGY_RESUME=0 turns it off");
@@ -142,7 +142,7 @@ export async function mainView(manager: AccountManager, activeGroup?: string): P
 	return {
 		views,
 		view: {
-			title: "pi-agy-bridge · accounts & settings",
+			title: "pi-antigravity-native · accounts & settings",
 			subtitle: `${enabled} active account${enabled === 1 ? "" : "s"} · ${buildStatus(manager.default)}`,
 			groups: GROUPS,
 			items,
@@ -213,7 +213,7 @@ export function accountActionsView(view: AccountView, loginRunning: boolean): Pa
 	}
 	add("back", "Back", "Return to the account list");
 	return {
-		title: `pi-agy-bridge · ${view.isDefault ? "agy (default)" : view.provider}`,
+		title: `pi-antigravity-native · ${view.isDefault ? "agy (default)" : view.provider}`,
 		subtitle: accountDetail(view)[0] ?? "",
 		groups: ["Actions"],
 		items,
@@ -257,7 +257,7 @@ export function codeRequester(ctx: Ctx, id: string): RequestLoginCode | undefine
 }
 
 export async function runLogin(manager: AccountManager, id: string, ctx: Ctx, notify: Notify): Promise<boolean> {
-	notify(`pi-agy-bridge: signing in account "${id}" — open the link below, approve, then paste the code it shows (up to 5 min)…`, "info");
+	notify(`pi-antigravity-native: signing in account "${id}" — open the link below, approve, then paste the code it shows (up to 5 min)…`, "info");
 	let urlShown = false;
 	const result = await manager.login(
 		id,
@@ -265,15 +265,15 @@ export async function runLogin(manager: AccountManager, id: string, ctx: Ctx, no
 			if (progress.url && !urlShown) {
 				urlShown = true;
 				const opened = openInBrowser(progress.url);
-				notify(`pi-agy-bridge: ${opened ? "opened the sign-in page; if no browser appeared, visit" : "sign-in link"}: ${progress.url}`, "info");
+				notify(`pi-antigravity-native: ${opened ? "opened the sign-in page; if no browser appeared, visit" : "sign-in link"}: ${progress.url}`, "info");
 			}
 		},
 		codeRequester(ctx, id),
 	);
-	notify(`pi-agy-bridge: ${id}: ${result.message}`, result.ok ? "info" : "error");
+	notify(`pi-antigravity-native: ${id}: ${result.message}`, result.ok ? "info" : "error");
 	if (result.ok) {
 		const check = await manager.check(id);
-		notify(`pi-agy-bridge: ${check.message}`, check.ok ? "info" : "warning");
+		notify(`pi-antigravity-native: ${check.message}`, check.ok ? "info" : "warning");
 	}
 	return result.ok;
 }
@@ -285,20 +285,20 @@ export async function promptAdd(manager: AccountManager, ctx: Ctx, notify: Notif
 	const id = (raw.trim() || suggested).toLowerCase();
 	const problem = validateAccountName(id, "id");
 	if (problem) {
-		notify(`pi-agy-bridge: ${problem}`, "error");
+		notify(`pi-antigravity-native: ${problem}`, "error");
 		return undefined;
 	}
 	const aliasRaw = await ctx.ui.input(`Alias for ${id} (optional; provider becomes agy-<alias>)`, "");
 	if (aliasRaw === undefined) return undefined;
 	try {
 		const account = await manager.add(id, aliasRaw.trim().toLowerCase() || undefined);
-		notify(`pi-agy-bridge: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
+		notify(`pi-antigravity-native: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
 	} catch (error) {
-		notify(`pi-agy-bridge: ${describeError(error)}`, "error");
+		notify(`pi-antigravity-native: ${describeError(error)}`, "error");
 		return undefined;
 	}
 	if (await ctx.ui.confirm("Sign in now?", `Open the Google sign-in for "${id}" in your browser now?`)) await runLogin(manager, id, ctx, notify);
-	else notify(`pi-agy-bridge: sign in later with /agy-bridge login ${id}`, "info");
+	else notify(`pi-antigravity-native: sign in later with /agy-native login ${id}`, "info");
 	return id;
 }
 
@@ -314,7 +314,7 @@ export async function promptApiKey(manager: AccountManager, id: string, ctx: Ctx
 	if (value) {
 		const problem = validateApiKey(value);
 		if (problem) {
-			notify(`pi-agy-bridge: ${problem}`, "error");
+			notify(`pi-antigravity-native: ${problem}`, "error");
 			return undefined;
 		}
 	}
@@ -322,8 +322,8 @@ export async function promptApiKey(manager: AccountManager, id: string, ctx: Ctx
 	const name = id === DEFAULT_ACCOUNT ? "agy" : id;
 	notify(
 		value
-			? `pi-agy-bridge: ${name} now signs in with the API key ${value.slice(0, 4)}…${value.slice(-4)} (Gemini models only, billed per token); its Google login is kept`
-			: `pi-agy-bridge: API key removed; ${name} signs in with its Google login through agy again`,
+			? `pi-antigravity-native: ${name} now signs in with the API key ${value.slice(0, 4)}…${value.slice(-4)} (Gemini models only, billed per token); its Google login is kept`
+			: `pi-antigravity-native: API key removed; ${name} signs in with its Google login through agy again`,
 		"info",
 	);
 	return value ? true : false;
@@ -337,10 +337,10 @@ export async function promptRemove(manager: AccountManager, id: string, ctx: Ctx
 	);
 	try {
 		await manager.remove(id, deleteLogin);
-		notify(`pi-agy-bridge: removed account "${id}"${deleteLogin ? " and its saved login" : " (login kept on disk)"}`, "info");
+		notify(`pi-antigravity-native: removed account "${id}"${deleteLogin ? " and its saved login" : " (login kept on disk)"}`, "info");
 		return true;
 	} catch (error) {
-		notify(`pi-agy-bridge: ${describeError(error)}`, "error");
+		notify(`pi-antigravity-native: ${describeError(error)}`, "error");
 		return false;
 	}
 }
@@ -351,7 +351,7 @@ export async function doctorText(
 	options: { usageSourceHealth?: UsageSourceHealth } = {},
 ): Promise<{ ok: boolean; text: string }> {
 	const runtime = manager.runtimeFor(id);
-	if (!runtime) return { ok: false, text: `pi-agy-bridge: account "${id}" is not active` };
+	if (!runtime) return { ok: false, text: `pi-antigravity-native: account "${id}" is not active` };
 	const report = await buildDoctor(runtime, {
 		force: true,
 		...(options.usageSourceHealth ? { usageSourceHealth: options.usageSourceHealth } : {}),
@@ -389,7 +389,7 @@ async function accountPage(
 		try {
 			if ((await runAccountAction(manager, id, picked, ctx, notify, usageSourceHealth)) === "removed") return;
 		} catch (error) {
-			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
+			notify(`pi-antigravity-native: ${describeError(error)}`, "error");
 		}
 	}
 }
@@ -410,7 +410,7 @@ export async function runMenu(deps: MenuDeps, ctx: Ctx, initialGroup?: string): 
 		try {
 			await dispatch(picked, deps, ctx, (id) => accountPage(manager, id, ctx, notify, deps.usageSourceHealth));
 		} catch (error) {
-			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
+			notify(`pi-antigravity-native: ${describeError(error)}`, "error");
 		}
 	}
 }
@@ -435,19 +435,19 @@ async function dispatch(picked: string, deps: MenuDeps, ctx: Ctx, openAccount: (
 			for (const view of await manager.views()) {
 				if (!view.account.enabled) continue;
 				const result = await manager.check(view.account.id);
-				notify(`pi-agy-bridge: ${result.message}`, result.ok ? "info" : "warning");
+				notify(`pi-antigravity-native: ${result.message}`, result.ok ? "info" : "warning");
 			}
 			return;
 		case "reset":
 			if (arg) {
 				await manager.reset(arg);
-				notify(`pi-agy-bridge: ${arg === DEFAULT_ACCOUNT ? "agy" : arg} reset`, "info");
+				notify(`pi-antigravity-native: ${arg === DEFAULT_ACCOUNT ? "agy" : arg} reset`, "info");
 			}
 			return;
 		case "reset-all":
 			if (await ctx.ui.confirm("Reset every account?", "Stop all agy processes and forget pooled sessions?")) {
 				await manager.resetAll();
-				notify("pi-agy-bridge: every agy process reset", "info");
+				notify("pi-antigravity-native: every agy process reset", "info");
 			}
 			return;
 		case "status":
@@ -475,7 +475,7 @@ async function runFallbackMenu(deps: MenuDeps, ctx: Ctx): Promise<void> {
 		const { view } = await mainView(manager);
 		const choices = view.items.filter((item) => !item.heading);
 		const labels = choices.map((item) => `${item.group} › ${item.label}${item.value ? ` [${item.value}]` : ""}`);
-		const picked = await ctx.ui.select("pi-agy-bridge", [...labels, "Close"]);
+		const picked = await ctx.ui.select("pi-antigravity-native", [...labels, "Close"]);
 		if (!picked || picked === "Close") return;
 		const item = choices[labels.indexOf(picked)];
 		if (!item) return;
@@ -485,13 +485,13 @@ async function runFallbackMenu(deps: MenuDeps, ctx: Ctx): Promise<void> {
 				if (!account) return;
 				const actions = accountActionsView(account, manager.loginRunning(id)).items;
 				const actionLabels = actions.map((action) => action.label);
-				const action = await ctx.ui.select(`pi-agy-bridge · ${account.provider}`, actionLabels);
+				const action = await ctx.ui.select(`pi-antigravity-native · ${account.provider}`, actionLabels);
 				const chosen = actions[actionLabels.indexOf(action ?? "")];
 				if (!chosen || chosen.id === "back") return;
 				await runAccountAction(manager, id, chosen.id, ctx, notify, deps.usageSourceHealth);
 			});
 		} catch (error) {
-			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
+			notify(`pi-antigravity-native: ${describeError(error)}`, "error");
 		}
 	}
 }
@@ -511,17 +511,17 @@ export async function runAccountAction(
 	switch (action) {
 		case "googlelogin": {
 			if (view.auth !== "api-key") {
-				notify(`pi-agy-bridge: ${provider} already uses its agy Google login`, "info");
+				notify(`pi-antigravity-native: ${provider} already uses its agy Google login`, "info");
 				break;
 			}
 			if (ctx.hasUI && !(await ctx.ui.confirm("Use agy login?", `Delete ${provider}'s stored API key and sign in with its agy Google login again?`))) break;
 			await manager.setApiKey(id, undefined);
 			const back = (await manager.views()).find((entry) => entry.account.id === id);
 			if (!view.isDefault && back && !back.savedLogin) {
-				notify(`pi-agy-bridge: API key removed; ${provider} has no saved agy login yet — run /agy-bridge login ${id}`, "warning");
+				notify(`pi-antigravity-native: API key removed; ${provider} has no saved agy login yet — run /agy-native login ${id}`, "warning");
 			} else {
 				const check = await manager.check(id);
-				notify(`pi-agy-bridge: API key removed; ${check.message}`, check.ok ? "info" : "warning");
+				notify(`pi-antigravity-native: API key removed; ${check.message}`, check.ok ? "info" : "warning");
 			}
 			break;
 		}
@@ -535,28 +535,28 @@ export async function runAccountAction(
 			const value = await ctx.ui.input(`Alias for ${id} (empty = none; provider becomes agy-<alias>)`, view.account.alias ?? "");
 			if (value === undefined) break;
 			const next = await manager.setAlias(id, value);
-			notify(`pi-agy-bridge: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
+			notify(`pi-antigravity-native: ${id} is now provider agy-${next.alias ?? next.id}`, "info");
 			break;
 		}
 		case "email": {
 			const value = await ctx.ui.input(`Expected Google account for ${id} (empty = clear)`, view.account.email ?? "");
 			if (value === undefined) break;
 			await manager.setEmail(id, value);
-			notify(`pi-agy-bridge: expected account for ${id}: ${value.trim() ? maskEmail(value.trim()) : "cleared"}`, "info");
+			notify(`pi-antigravity-native: expected account for ${id}: ${value.trim() ? maskEmail(value.trim()) : "cleared"}`, "info");
 			break;
 		}
 		case "toggle":
 			await manager.setEnabled(id, !view.account.enabled);
-			notify(`pi-agy-bridge: ${id} ${view.account.enabled ? "disabled" : "enabled"}`, "info");
+			notify(`pi-antigravity-native: ${id} ${view.account.enabled ? "disabled" : "enabled"}`, "info");
 			break;
 		case "check": {
 			const result = await manager.check(id);
-			notify(`pi-agy-bridge: ${result.message}`, result.ok ? "info" : "error");
+			notify(`pi-antigravity-native: ${result.message}`, result.ok ? "info" : "error");
 			break;
 		}
 		case "reset":
 			await manager.reset(id);
-			notify(`pi-agy-bridge: ${provider} reset`, "info");
+			notify(`pi-antigravity-native: ${provider} reset`, "info");
 			break;
 		case "doctor": {
 			const report = await doctorText(manager, id, { usageSourceHealth: usageSourceHealth?.() });

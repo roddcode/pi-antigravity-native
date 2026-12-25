@@ -166,7 +166,7 @@ test("ACP fidelity: a phantom completion after a tool result keeps the answer, f
 		if (done2?.type !== "done") return;
 		const text = textOf(done2.message);
 		assert.ok(text.includes("Done, I wrote the file."));
-		assert.ok(text.includes("pi-agy-bridge: no tool ran"));
+		assert.ok(text.includes("pi-antigravity-native: no tool ran"));
 		assert.ok(text.includes("Completed after nudge."));
 		assert.equal(second.some((event) => event.type === "toolcall_end"), false, "the nudge inference adds no duplicate tool call");
 	});

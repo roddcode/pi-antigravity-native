@@ -29,7 +29,7 @@ import {
 	type LoginResult,
 	type RequestLoginCode,
 } from "./accounts.ts";
-import { describeError } from "./errors.ts";
+import { describeError, normalizeAgyError, type AgyErrorKind } from "./errors.ts";
 import { describeModels } from "./model-catalog.ts";
 import { createAgyProvider } from "./provider.ts";
 import { AgyRuntime, type RuntimeOptions } from "./runtime.ts";
@@ -415,17 +415,18 @@ export class AccountManager {
 	}
 
 	/** Start the account's process and list its models (one handshake, no prompt, no quota). */
-	async check(id: string): Promise<{ ok: boolean; message: string }> {
+	async check(id: string): Promise<{ ok: boolean; message: string; models?: string[]; kind?: AgyErrorKind }> {
 		const runtime = this.runtimeFor(id);
 		if (!runtime) return { ok: false, message: `account "${id}" is not active (disabled?)` };
 		try {
 			const discovery = await runtime.pool.discover(true);
-			const count = describeModels(discovery).length;
+			const descriptors = describeModels(discovery);
+			const models = descriptors.map((descriptor) => descriptor.id);
 			const email = runtime.identity?.identity.email;
 			const how = runtime.authMode === "api-key" ? " with the Gemini API key" : email ? ` as ${maskEmail(email)}` : "";
-			return { ok: true, message: `${labelFor(runtime.account ?? { id: DEFAULT_ACCOUNT })}: ok${how}, ${count} models` };
+			return { ok: true, message: `${labelFor(runtime.account ?? { id: DEFAULT_ACCOUNT })}: ok${how}, ${models.length} models`, models };
 		} catch (error) {
-			return { ok: false, message: describeError(error) };
+			return { ok: false, message: describeError(error), kind: normalizeAgyError(error).kind };
 		}
 	}
 

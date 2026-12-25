@@ -269,11 +269,11 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 	const testedLabel = matrix.agy.tested.length > 0 ? matrix.agy.tested.join(", ") : "none recorded";
 	if (!parsed) {
 		warnings.push(
-			`could not parse the agy version "${rawVersion}"; treating it as untested — /agy-bridge doctor will show "untested".`,
+			`could not parse the agy version "${rawVersion}"; treating it as untested — /agy-native doctor will show "untested".`,
 		);
 	} else if (versionStatus === "newer-untested") {
 		warnings.push(
-			`agy ${rawVersion} is newer than the tested matrix (${testedLabel}); running untested — /agy-bridge doctor shows "untested". Run \`npm run compat:probe\` (free, no model call) to see what changed.`,
+			`agy ${rawVersion} is newer than the tested matrix (${testedLabel}); running untested — /agy-native doctor shows "untested". Run \`npm run compat:probe\` (free, no model call) to see what changed.`,
 		);
 	} else if (versionStatus === "older-untested") {
 		warnings.push(
@@ -331,13 +331,13 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 /** What the user can do about each stop-the-provider problem. */
 const ACTION: Record<ProblemCode, string> = {
 	"not-agy":
-		"Point AGY_BIN at the real agy binary (default: %LOCALAPPDATA%\\agy\\bin\\agy.exe), or reinstall it with `agy update`. pi-agy-bridge is not a replacement for agy and never talks to anything else.",
+		"Point AGY_BIN at the real agy binary (default: %LOCALAPPDATA%\\agy\\bin\\agy.exe), or reinstall it with `agy update`. pi-antigravity-native is not a replacement for agy and never talks to anything else.",
 	protocol:
-		"Update the bridge (`pi update --extensions`, or `npm i -g @timmyjl12/pi-agy-bridge@latest`) so it speaks that protocol; if no bridge release does yet, install an agy release that speaks the supported protocol and pin it (see `agy changelog`).",
+		"Update the bridge (`pi update --extensions`, or `npm i -g @roddcode/pi-antigravity-native@latest`) so it speaks that protocol; if no bridge release does yet, install an agy release that speaks the supported protocol and pin it (see `agy changelog`).",
 	"below-minimum":
-		"Run `agy update`, then `npm run compat:probe` (free, no model call) to confirm the new version. If this account must stay on the old release, install an older pi-agy-bridge release instead.",
+		"Run `agy update`, then `npm run compat:probe` (free, no model call) to confirm the new version. If this account must stay on the old release, install an older pi-antigravity-native release instead.",
 	"known-bad":
-		"Run `agy update` to move to a tested release (compat/matrix.json lists the version as known-bad), then re-run `npm run compat:probe` and `node --test tests/probe.test.ts` before switching back.",
+		"Run `agy update` to move to a tested release (compat/matrix.json lists the version as known-bad), then re-run `npm run compat:probe` and `node --test tests/*.test.ts` before switching back.",
 };
 
 const problemRank = (problem: string): number => {
@@ -360,7 +360,7 @@ export function assertUsable(report: FeatureReport): void {
 	throw new AgyCompatError(code, `${withoutCode(problem)} ${ACTION[code]}`, report.problems);
 }
 
-/** Human-readable lines for `/agy-bridge doctor`: version status, feature
+/** Human-readable lines for `/agy-native doctor`: version status, feature
  *  flags and fallbacks. The provider keeps running. */
 export function formatFeatureReport(report: FeatureReport): string[] {
 	const flags = Object.entries(report.features)

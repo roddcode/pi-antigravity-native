@@ -227,7 +227,7 @@ export class AcpProcess {
 
 	async #onRequest(method: string, params: unknown): Promise<unknown> {
 		if (method !== "session/request_permission") {
-			throw new Error(`pi-agy-bridge does not implement ${method}`);
+			throw new Error(`pi-antigravity-native does not implement ${method}`);
 		}
 		const p = (params ?? {}) as { sessionId?: unknown; toolCall?: unknown; options?: AcpPermissionOption[] };
 		const options = Array.isArray(p.options) ? p.options : [];

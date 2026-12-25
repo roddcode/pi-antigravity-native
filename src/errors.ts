@@ -84,7 +84,7 @@ export function normalizeAgyError(error: unknown): AgyError {
 	// AcpProcess words that "pi-agy-bridge disposed the agy process (request: ...)", which no classifier knows;
 	// report it as the process exit it is so fallback chains and subagents treat it as transient.
 	if (/pi-agy-bridge disposed the agy process/.test(text)) {
-		return new AgyError("exited", "agy exited with status -1 (agy was stopped by pi-agy-bridge)", { cause: error });
+		return new AgyError("exited", "agy exited with status -1 (agy was stopped by pi-antigravity-native)", { cause: error });
 	}
 	if (EMPTY_OUTPUT.test(text)) return emptyOutputError();
 	if (QUOTA.test(text)) return new AgyError("quota", `agy quota exhausted: ${text}`, { cause: error });

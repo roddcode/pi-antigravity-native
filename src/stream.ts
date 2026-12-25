@@ -780,7 +780,7 @@ async function run(
 				`turn: model=${model.id} phantom completion: no tool call after a tool result, ~${hidden} hidden output tokens (PI_AGY_PHANTOM_TOKENS=${runtime.config.phantomTokens}); nudging once`,
 			);
 			translator.note(
-				`\n\n> \u26A0 pi-agy-bridge: no tool ran while the reply above was written (no tool call, ~${hidden} hidden reasoning tokens). Treat anything it reports as done as not performed unless a tool result above shows it. The model was asked once to continue with real tool calls.\n\n`,
+				`\n\n> \u26A0 pi-antigravity-native: no tool ran while the reply above was written (no tool call, ~${hidden} hidden reasoning tokens). Treat anything it reports as done as not performed unless a tool result above shows it. The model was asked once to continue with real tool calls.\n\n`,
 			);
 			await recover(PHANTOM_TEXT);
 		}
@@ -1016,7 +1016,7 @@ function buildPrompt(
 		const limit = Math.floor(runtime.config.replayMaxBytes / 1024);
 		throw new AgyError(
 			"context",
-			`context_length_exceeded: the conversation is ${kb} KB, above the ${limit} KB replay limit of pi-agy-bridge (PI_AGY_MAX_REPLAY_KB)`,
+			`context_length_exceeded: the conversation is ${kb} KB, above the ${limit} KB replay limit of pi-antigravity-native (PI_AGY_MAX_REPLAY_KB)`,
 		);
 	}
 	if (history && features.embeddedContext) {

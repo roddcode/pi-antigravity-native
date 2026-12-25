@@ -21,6 +21,7 @@ import {
 } from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
+import { setupText, type SetupDeps } from "./setup.ts";
 import {
 	doctorText,
 	emailOf,
@@ -37,6 +38,7 @@ import {
 
 const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "menu", label: "menu", description: "Open the accounts & settings overlay" },
+	{ value: "setup", label: "setup", description: "Guided first run for the default account: agy, sign-in, models, quota (no model turn)" },
 	{ value: "status", label: "status", description: "One line per account: process, sessions, sign-in state" },
 	{ value: "accounts", label: "accounts", description: "List accounts, providers and recorded emails" },
 	{ value: "add", label: "add <id> [alias]", description: "Add an Antigravity account and sign it in" },
@@ -237,7 +239,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	};
 
 	pi.registerCommand("agy-native", {
-		description: "pi-antigravity-native: accounts & settings menu, status, quota, doctor (Antigravity via agy acp)",
+		description: "pi-antigravity-native: accounts & settings menu, setup, status, quota, doctor (Antigravity via agy acp)",
 		getArgumentCompletions: (prefix) => completions(manager, prefix),
 		handler: async (args, ctx) => {
 			const say: Notify = (message, level) => ctx.ui.notify(message, level);
@@ -350,6 +352,8 @@ export interface HandleCallbacks {
 	onReset?: (accountId?: string) => void;
 	/** Live registration state of the `gentle-pi:usage-source/v1` descriptors this extension emitted. */
 	usageSourceHealth?: () => UsageSourceHealth;
+	/** Test seam for `/agy-native setup` dependencies (quota etc.); production passes none. */
+	setupDeps?: Partial<SetupDeps>;
 }
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -377,6 +381,11 @@ export async function handle(
 			if (ctx.mode === "tui") await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
 			else say(await statusText(manager), "info");
 			return;
+		case "setup": {
+			const report = await setupText(manager, callbacks?.setupDeps);
+			say(report.text, report.ok ? "info" : "error");
+			return;
+		}
 		case "menu":
 		case "settings":
 			await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);

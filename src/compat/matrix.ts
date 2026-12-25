@@ -57,7 +57,7 @@ export class CompatMatrixError extends Error {
 		const detail = issues.map((issue) => `  - ${issue}`).join("\n");
 		super(
 			`compat matrix ${path} is invalid:\n${detail}\n` +
-				`Fix ${path} (see UPGRADING.md, "Add a version to the matrix") and run \`npm run check\`.`,
+				`Fix ${path} (see ARCHITECTURE.md, "Upgrading agy baselines") and run \`npm run check\`.`,
 		);
 		this.name = "CompatMatrixError";
 		this.path = path;
