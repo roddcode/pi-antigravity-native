@@ -1,10 +1,23 @@
-# Pi Antigravity Native
+<div align="center">
+  <img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/banner.gif" width="1200" alt="Pi Antigravity Native: Gemini y Claude dentro de Pi y Gentle Shell">
+</div>
 
-![Pi Antigravity Native](https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/hero.png)
+<h1 align="center">Pi Antigravity Native</h1>
 
-[English](README.md) | Español
+<p align="center">
+  <a href="https://www.npmjs.com/package/@roddcode/pi-antigravity-native"><img src="https://img.shields.io/npm/v/@roddcode/pi-antigravity-native?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="npm version"></a>
+  <a href="https://github.com/roddcode/pi-antigravity-native/actions"><img src="https://img.shields.io/github/actions/workflow/status/roddcode/pi-antigravity-native/ci.yml?branch=main&style=for-the-badge&labelColor=1A1218&color=F095C8&label=CI" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F095C8?style=for-the-badge&labelColor=1A1218" alt="MIT license"></a>
+</p>
 
-[![npm version](https://img.shields.io/npm/v/@roddcode/pi-antigravity-native)](https://www.npmjs.com/package/@roddcode/pi-antigravity-native) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="#instalación">Instalación</a> ·
+  <a href="#inicio-rápido">Inicio rápido</a> ·
+  <a href="#comandos">Comandos</a> ·
+  <a href="docs/HOW-IT-WORKS.md">Cómo funciona</a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · Español</p>
 
 Usa Gemini y Claude desde tu sesión de Google Antigravity dentro de
 [Pi Coding Agent](https://pi.dev) y [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell),
