@@ -11,6 +11,7 @@ Primary risks:
 2. **Prompt injection via tool output:** Malicious file contents or command output could try to forge `<pi_tool_call>` tags.
 3. **Credential leakage or cross-account spending:** Exported `GEMINI_API_KEY` variables or misrouted multi-account tokens could silently bill the wrong account.
 4. **Secret or path leakage in diagnostics/logs:** Sharing `/agy-native doctor` output could expose usernames, emails, or tokens.
+5. **Prompt routed into `agy`'s control plane:** leading-slash user input sent as a text block can be interpreted by `agy`'s own slash commands instead of reaching the model.
 
 ## Controls & boundaries
 
@@ -32,7 +33,13 @@ Primary risks:
 - Tool results returned to the model are wrapped in a code fence strictly longer than any backtick run inside the output, with sanitized attributes (`src/tool-protocol.ts`), preventing forged result boundaries.
 - A `<pi_tool_call>` block inside a Markdown code fence is still parsed as a call; Pi's approval gates act as the execution backstop.
 
-### 4. Process & filesystem hygiene
+### 4. Prompt data plane vs agy control plane
+- `agy acp` advertises its own slash commands (`available_commands_update`); on `agy 1.6.4` this is 14 commands even with `--include-default-customizations=false`. A leading slash command sent in a `{ type: "text" }` block can be intercepted by `agy` as control-plane input instead of reaching the model (for example, bare `/usage` returned quota Markdown at 0 tokens).
+- When the handshake advertises `promptCapabilities.embeddedContext` and the final prompt text matches `/^\s*\//`, `src/stream.ts` sends the exact text as native ACP `{ type: "resource", resource: { uri, mimeType: "text/plain", text } }` blocks (`pi://user-message.txt`, with `?part=N` for additional chunks). On `agy 1.6.4` these blocks stay in the data plane on cold and warm turns and reach the model verbatim.
+- The routing never inserts zero-width characters, escaping, prefixes, or modifications to user bytes.
+- **Residual boundary:** when `promptCapabilities.embeddedContext` is false or unavailable, leading-slash prompt text falls back to `{ type: "text" }` verbatim, and `agy`'s own slash-command dispatch on that input is outside the bridge's control. Prose containing mid-sentence slash text also stays in `{ type: "text" }` blocks.
+
+### 5. Process & filesystem hygiene
 - All child processes are spawned with `shell: false` (no shell injection).
 - Process-tree teardown uses identity-checked `System32\taskkill.exe` on Windows and process-group signals on POSIX (`src/acp/process-tree.ts`).
 - Diagnostics (`src/doctor.ts`) mask emails (`maskEmail`) and redact the user's home directory prefix (`sanitizePath`).

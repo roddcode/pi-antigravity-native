@@ -249,6 +249,77 @@ test("ACP adversarial: user abort mid-reasoning cancels cleanly without poisonin
 	});
 });
 
+test("ACP post-mutation disconnect: a mutating tool turn that dies with agy errors once and never replays the prompt", async () => {
+	const cases = [
+		{
+			marker: "[SCENARIO:MUTATING_TOOL_CANCEL_DISCONNECT]",
+			toolName: "bash",
+			arguments: { command: "echo mutated > marker.txt" },
+		},
+		{
+			marker: "[SCENARIO:MUTATING_TOOL_MIDTURN_DISCONNECT]",
+			toolName: "write",
+			arguments: { path: "marker.txt", content: "mutated" },
+		},
+	];
+	for (const { marker, toolName, arguments: toolArguments } of cases) {
+		await withRuntime(
+			async (runtime, home) => {
+				const promptLog = path.join(home, "work", "prompts.log");
+				const invocationLog = path.join(home, "work", "invocations.log");
+				const prompt = `${marker} mutate marker.txt exactly once`;
+				const events = await withDeadline(
+					collectEvents(
+						makeStreamAgy(runtime)(
+							MODEL,
+							ctx([{ role: "user", content: prompt, timestamp: Date.now() }]),
+							{ sessionId: `sess-post-mutation-${toolName}` },
+						),
+					),
+					10_000,
+					`${marker} turn`,
+				);
+
+				const error = events.find((event) => event.type === "error");
+				assert.ok(error && error.type === "error", `${marker}: the disconnect surfaces as an explicit error`);
+				assert.equal(error.reason, "error", `${marker}: the disconnect is not reported as a normal stop or abort`);
+				assert.match(
+					error.error.errorMessage ?? "",
+					/agy exited with status 43/,
+					`${marker}: the error names the process exit that cut the turn off`,
+				);
+				assert.equal(events.some((event) => event.type === "done"), false, `${marker}: no completed toolUse/stop is reported`);
+
+				const toolEnd = events.find((event) => event.type === "toolcall_end");
+				assert.ok(toolEnd && toolEnd.type === "toolcall_end", `${marker}: the mutating tool call was observed before the disconnect`);
+				assert.equal(toolEnd.toolCall.name, toolName, `${marker}: the mutating tool call keeps its name`);
+				assert.deepEqual(toolEnd.toolCall.arguments, toolArguments, `${marker}: the mutating tool call keeps its arguments`);
+
+				const logLines = async (file: string): Promise<string[]> => {
+					const text = await readFile(file, "utf8").catch(() => "");
+					return text.trim() ? text.trim().split(/\r?\n/) : [];
+				};
+				const prompts = await logLines(promptLog);
+				assert.equal(prompts.length, 1, `${marker}: the mutating prompt reached agy exactly once (no replay or re-execution)`);
+				const sent = JSON.parse(prompts[0] ?? "{}") as { text?: string };
+				assert.ok(sent.text?.includes(prompt), `${marker}: the single prompt is the original mutating request`);
+				const invocations = await logLines(invocationLog);
+				assert.equal(invocations.length, 1, `${marker}: exactly one fake agy process served the disconnected turn`);
+			},
+			{
+				pool: {
+					buildArgs: () => [FAKE_ACP],
+					env: {
+						...process.env,
+						FAKE_ACP_PROMPT_LOG: "prompts.log",
+						FAKE_ACP_INVOCATION_LOG: "invocations.log",
+					},
+				},
+			},
+		);
+	}
+});
+
 test("ACP adversarial: ACP process crash mid-turn reports error and pool recovers on next turn", async () => {
 	await withRuntime(async (runtime) => {
 		const streamAgy = makeStreamAgy(runtime);
@@ -1229,8 +1300,46 @@ test("ACP deadline: the remaining budget is carried through replay parts into th
 
 // B05: the bridge does not rewrite the user's words. A prompt that mentions an agy command is prose, and prose reaches
 // ACP exactly as pi supplied it: no zero-width fixup, no command stripped, no session operation triggered by text.
-// Whether `agy` itself would act on such a line is unproven here (it needs a live, signed-in agy), so this test pins
-// what this side does and nothing more.
+interface PromptLogBlock {
+	type?: string;
+	text?: string;
+	resource?: { uri?: string; mimeType?: string; text?: string };
+}
+
+interface PromptLogEntry {
+	sid?: string;
+	text?: string;
+	blocks?: PromptLogBlock[];
+}
+
+async function promptLogEntries(home: string): Promise<PromptLogEntry[]> {
+	const raw = await readFile(path.join(home, "work", "prompts.log"), "utf8").catch(() => "");
+	return raw
+		.trim()
+		.split(/\r?\n/)
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as PromptLogEntry);
+}
+
+function assertEmbeddedPrompt(entry: PromptLogEntry | undefined, expected: string, label: string): void {
+	assert.ok(entry, `${label}: prompt reached agy`);
+	const blocks = entry.blocks ?? [];
+	assert.equal(blocks.some((block) => block.type === "text"), false, `${label}: zero text blocks`);
+	const promptBlocks = blocks.filter(
+		(block) => block.type === "resource" && block.resource?.uri?.startsWith("pi://user-message.txt"),
+	);
+	assert.ok(promptBlocks.length > 0, `${label}: prompt sent as an embedded resource`);
+	for (const [index, block] of promptBlocks.entries()) {
+		const expectedUri = index === 0 ? "pi://user-message.txt" : `pi://user-message.txt?part=${index + 1}`;
+		assert.equal(block.resource?.uri, expectedUri, `${label}: resource ${index} uri`);
+		assert.equal(block.resource?.mimeType, "text/plain", `${label}: resource ${index} mime type`);
+	}
+	const sent = promptBlocks.map((block) => block.resource?.text ?? "").join("");
+	assert.equal(sent, expected, `${label}: exact verbatim prompt text`);
+	assert.equal(sent.startsWith("/"), true, `${label}: leading slash stays first`);
+	assert.equal(JSON.stringify(blocks).includes("\u200B"), false, `${label}: no zero-width character`);
+}
+
 test("ACP prompt fidelity: command-looking user text reaches agy unchanged", async () => {
 	await withRuntime(
 		async (runtime, home) => {
@@ -1246,7 +1355,123 @@ test("ACP prompt fidelity: command-looking user text reaches agy unchanged", asy
 			const wire = await readFile(promptLog, "utf8");
 			assert.ok(wire.includes(original), "the user block arrived verbatim");
 			assert.equal(wire.includes("\u200B"), false, "no zero-width character was inserted");
+			const entry = (await promptLogEntries(home)).at(-1);
+			assert.ok(
+				entry?.blocks?.some((block) => block.type === "text" && block.text === original),
+				"mid-sentence commands travel as a text block verbatim",
+			);
+			assert.equal(
+				entry?.blocks?.some((block) => block.resource?.uri?.startsWith("pi://user-message.txt")),
+				false,
+				"normal prose does not take the leading-slash resource route",
+			);
 		},
 		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
+
+test("ACP prompt fidelity: leading-slash prompts travel as embedded resource blocks on cold and warm sessions", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const cases = [
+				{ input: "/usage", expected: "/usage" },
+				// serializeLatest trims surrounding whitespace before buildPrompt; the bridge adds no bytes of its own.
+				{ input: "  /compact", expected: "/compact" },
+				{ input: "/plan\nstep 1", expected: "/plan\nstep 1" },
+			];
+
+			for (const [index, { input, expected }] of cases.entries()) {
+				const label = `cold ${JSON.stringify(input)}`;
+				const before = (await promptLogEntries(home)).length;
+				const events = await collectEvents(
+					streamAgy(MODEL, ctx([{ role: "user", content: input, timestamp: Date.now() }]), {
+						sessionId: `sess-slash-cold-${index}`,
+					}),
+				);
+				assert.equal(events.find((event) => event.type === "error"), undefined, `${label}: turn succeeds`);
+				assert.ok(events.find((event) => event.type === "done"), `${label}: done event`);
+				const entries = await promptLogEntries(home);
+				assert.ok(entries.length > before, `${label}: prompt logged`);
+				assertEmbeddedPrompt(entries.at(-1), expected, label);
+			}
+
+			const firstMsg: Message = { role: "user", content: "warm up", timestamp: Date.now() };
+			const firstEvents = await collectEvents(streamAgy(MODEL, ctx([firstMsg]), { sessionId: "sess-slash-warm" }));
+			const firstDone = firstEvents.find((event) => event.type === "done");
+			assert.ok(firstDone && firstDone.type === "done", "warm setup turn succeeds");
+			const warmSession = sessionOf(visibleText(firstDone.message));
+			assert.ok(warmSession, "warm setup turn names its ACP session");
+			let warmMessages: Message[] = [firstMsg, firstDone.message];
+
+			for (const { input, expected } of cases) {
+				const label = `warm ${JSON.stringify(input)}`;
+				const before = (await promptLogEntries(home)).length;
+				const userMsg: Message = { role: "user", content: input, timestamp: Date.now() };
+				const events = await collectEvents(
+					streamAgy(MODEL, ctx([...warmMessages, userMsg]), { sessionId: "sess-slash-warm" }),
+				);
+				assert.equal(events.find((event) => event.type === "error"), undefined, `${label}: turn succeeds`);
+				const done = events.find((event) => event.type === "done");
+				assert.ok(done && done.type === "done", `${label}: done event`);
+				assert.equal(sessionOf(visibleText(done.message)), warmSession, `${label}: warm session was reused`);
+				const entries = await promptLogEntries(home);
+				assert.ok(entries.length > before, `${label}: prompt logged`);
+				const entry = entries.at(-1);
+				assertEmbeddedPrompt(entry, expected, label);
+				assert.equal(
+					entry?.blocks?.some((block) => block.resource?.uri === "pi://conversation.md"),
+					false,
+					`${label}: reused session sends no history resource`,
+				);
+				warmMessages = [...warmMessages, userMsg, done.message];
+			}
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
+
+test("ACP prompt fidelity: leading-slash prompts fall back to text without embeddedContext", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const streamAgy = makeStreamAgy(runtime);
+			const firstMsg: Message = { role: "user", content: "warm up", timestamp: Date.now() };
+			const firstEvents = await collectEvents(streamAgy(MODEL, ctx([firstMsg]), { sessionId: "sess-slash-fallback" }));
+			const firstDone = firstEvents.find((event) => event.type === "done");
+			assert.ok(firstDone && firstDone.type === "done");
+			assert.equal(runtime.features.embeddedContext, false, "the fake advertised no embedded context");
+
+			const prompt = "/usage";
+			const events = await collectEvents(
+				streamAgy(MODEL, ctx([firstMsg, firstDone.message, { role: "user", content: prompt, timestamp: Date.now() }]), {
+					sessionId: "sess-slash-fallback",
+				}),
+			);
+			assert.equal(events.find((event) => event.type === "error"), undefined);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			assert.equal(sessionOf(visibleText(done.message)), sessionOf(visibleText(firstDone.message)), "warm session reused");
+
+			const entry = (await promptLogEntries(home)).at(-1);
+			assert.ok(entry, "prompt reached agy");
+			const blocks = entry.blocks ?? [];
+			assert.equal(blocks.some((block) => block.type === "resource"), false, "no resource block without embedded context");
+			assert.equal(
+				blocks.filter((block) => block.type === "text").map((block) => block.text ?? "").join(""),
+				prompt,
+				"the fallback text block carries the prompt verbatim",
+			);
+			assert.equal(JSON.stringify(blocks).includes("\u200B"), false, "no zero-width character");
+		},
+		{
+			pool: {
+				buildArgs: () => [FAKE_ACP],
+				env: {
+					...process.env,
+					FAKE_ACP_PROMPT_LOG: "prompts.log",
+					FAKE_ACP_NO_EMBEDDED_CONTEXT: "1",
+				},
+			},
+		},
 	);
 });

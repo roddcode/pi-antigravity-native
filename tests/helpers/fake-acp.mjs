@@ -84,6 +84,7 @@ if (argv.includes("--external-prompt")) {
 	process.exit(stored ? 0 : 1);
 }
 
+logInvocation();
 const activeCancels = new Map();
 /** How this process opened each session (`new` or `resume`) and the config options applied to it. */
 const sessions = new Map();
@@ -151,17 +152,32 @@ function extractPromptText(params) {
 /** Only the newest input of a prompt: a replayed history also carries earlier scenario markers. */
 function extractLatestText(params) {
 	const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
-	const texts = blocks.map((b) => (typeof b?.text === "string" ? b.text : ""));
+	const texts = blocks.map((b) =>
+		typeof b?.text === "string" ? b.text : typeof b?.resource?.text === "string" ? b.resource.text : "",
+	);
 	return texts.filter(Boolean).at(-1) ?? "";
 }
 
 /** Test side-channel (`FAKE_ACP_PROMPT_LOG`, relative to this process's cwd): every prompt this fake received, so a test
- *  can prove what did or did not reach the wire. The prompt itself is never changed. */
-function logPrompt(sid, text) {
+ *  can prove what did or did not reach the wire. The message carries the flattened `text` (legacy consumers) and the
+ *  exact wire `blocks` it was built from. The prompt itself is never changed. */
+function logPrompt(sid, text, blocks) {
 	const file = process.env.FAKE_ACP_PROMPT_LOG;
 	if (!file) return;
 	try {
-		appendFileSync(file, `${JSON.stringify({ sid, text })}\n`);
+		appendFileSync(file, `${JSON.stringify({ sid, text, blocks: Array.isArray(blocks) ? blocks : [] })}\n`);
+	} catch {
+		// A test aid: a bad path must not change what this fake answers on the protocol.
+	}
+}
+
+/** Test side-channel (`FAKE_ACP_INVOCATION_LOG`, relative to this process's cwd): one line per fake ACP process started,
+ *  so a test can prove a disconnected turn never silently spawned a replacement process to replay its prompt. */
+function logInvocation() {
+	const file = process.env.FAKE_ACP_INVOCATION_LOG;
+	if (!file) return;
+	try {
+		appendFileSync(file, `${JSON.stringify({ pid: process.pid })}\n`);
 	} catch {
 		// A test aid: a bad path must not change what this fake answers on the protocol.
 	}
@@ -188,7 +204,7 @@ rl.on("line", (line) => {
 				protocolVersion: 1,
 				agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
 				agentCapabilities: {
-					promptCapabilities: { embeddedContext: true, image: true },
+					promptCapabilities: { embeddedContext: process.env.FAKE_ACP_NO_EMBEDDED_CONTEXT !== "1", image: true },
 					sessionCapabilities: {
 						close: {},
 						resume: {},
@@ -345,7 +361,7 @@ rl.on("line", (line) => {
 		// The conversation as it stood before this prompt, for the report scenario below.
 		const report = latest.includes("[SCENARIO:RESUME_REPORT]") ? resumeReport(sid, conversationSummary(sid)) : undefined;
 		appendInputStep(sid, text);
-		logPrompt(sid, text);
+		logPrompt(sid, text, params?.prompt);
 
 		if (report) {
 			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: report } });
@@ -387,6 +403,28 @@ rl.on("line", (line) => {
 		if (text.includes("[SCENARIO:CRASH]")) {
 			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Starting..." } });
 			setTimeout(() => process.exit(42), 20);
+			return;
+		}
+
+		// A mutating tool call followed immediately by a server exit as soon as the bridge cancels: the mutating turn never
+		// settles and the server never receives another prompt in the same turn.
+		if (text.includes("[SCENARIO:MUTATING_TOOL_CANCEL_DISCONNECT]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to run the mutation." } });
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Running it.\n<pi_tool_call name="bash">{"command":"echo mutated > marker.txt"}</pi_tool_call>` },
+			});
+			activeCancels.set(sid, () => process.exit(43));
+			return;
+		}
+
+		// The same mutating tool output emitted mid-turn, then the process exits before any cancel settles.
+		if (text.includes("[SCENARIO:MUTATING_TOOL_MIDTURN_DISCONNECT]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Writing it.\n<pi_tool_call name="write">{"path":"marker.txt","content":"mutated"}</pi_tool_call>` },
+			});
+			setTimeout(() => process.exit(43), 25);
 			return;
 		}
 

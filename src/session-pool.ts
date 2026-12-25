@@ -222,7 +222,15 @@ export class SessionPool {
 		return this.#process?.alive === true;
 	}
 
-	status(): { alive: boolean; pid: number | undefined; idle: number; busy: number; init: AcpInitializeResult | undefined; stderrTail: string } {
+	status(): {
+		alive: boolean;
+		pid: number | undefined;
+		idle: number;
+		busy: number;
+		init: AcpInitializeResult | undefined;
+		stderrTail: string;
+		lastError: string | undefined;
+	} {
 		let idle = 0;
 		let busy = 0;
 		for (const entry of this.#entries) entry.busy ? busy++ : idle++;
@@ -233,6 +241,7 @@ export class SessionPool {
 			busy,
 			init: this.#init,
 			stderrTail: this.#process?.stderrTail ?? "",
+			lastError: this.#process?.lastError,
 		};
 	}
 

@@ -253,6 +253,22 @@ test("Google → API key → Google: a superseded descriptor stays dead, the fre
 	});
 });
 
+test("doctor: reports live usage-source registration health and retires it across sign-in switches", async () => {
+	await withBridge(async (bridge) => {
+		const usageLines = async (): Promise<string[]> => {
+			const ctx = makeContext({ model: { provider: "agy", id: "gemini-4-neon" } });
+			await bridge.command("doctor agy", ctx);
+			const report = ctx.notices.at(-1) ?? "";
+			return report.split(/\r?\n/).filter((line) => line.startsWith("usage-source:"));
+		};
+		assert.deepEqual(await usageLines(), ["usage-source: registered for agy (hydrated)"]);
+		await bridge.command("apikey agy", makeContext({ key: SYNTHETIC_KEY }));
+		assert.deepEqual(await usageLines(), ["usage-source: none registered (hydrated; quota unaddressable)"]);
+		await bridge.command("use-agy-login agy", makeContext());
+		assert.deepEqual(await usageLines(), ["usage-source: registered for agy (hydrated)"]);
+	});
+});
+
 test("a source query in flight during a sign-in change is dropped instead of published", async () => {
 	await withBridge(async (bridge) => {
 		const source = bridge.sources.at(-1);

@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
 import { DEFAULT_ACCOUNT, maskEmail, providerIdFor } from "./accounts.ts";
-import { isGentleShellHost } from "./doctor.ts";
+import { isGentleShellHost, type UsageSourceHealth } from "./doctor.ts";
 import { describeError } from "./errors.ts";
 import {
 	createGentleUsageSource,
@@ -245,6 +245,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 				await handle(manager, (args ?? "").trim(), ctx, say, {
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
+					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -347,6 +348,8 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 export interface HandleCallbacks {
 	onQuotaFetched?: () => void;
 	onReset?: (accountId?: string) => void;
+	/** Live registration state of the `gentle-pi:usage-source/v1` descriptors this extension emitted. */
+	usageSourceHealth?: () => UsageSourceHealth;
 }
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -371,12 +374,12 @@ export async function handle(
 	};
 	switch (action.toLowerCase()) {
 		case "":
-			if (ctx.mode === "tui") await runMenu({ manager, notify: say }, ctx);
+			if (ctx.mode === "tui") await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
 			else say(await statusText(manager), "info");
 			return;
 		case "menu":
 		case "settings":
-			await runMenu({ manager, notify: say }, ctx);
+			await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
 			return;
 		case "status":
 			say(await statusText(manager), "info");
@@ -471,7 +474,9 @@ export async function handle(
 			}
 			return;
 		case "doctor": {
-			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT);
+			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT, {
+				usageSourceHealth: callbacks?.usageSourceHealth?.(),
+			});
 			say(report.text, report.ok ? "info" : "error");
 			return;
 		}

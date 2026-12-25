@@ -50,6 +50,8 @@ import { hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext 
 import { mapNativeCall } from "./native-tools.ts";
 
 const HISTORY_URI = "pi://conversation.md";
+/** Final user prompt text rides as an embedded resource when it starts with `/`, so agy keeps it in the data plane. */
+const PROMPT_URI = "pi://user-message.txt";
 /** agy truncates converted prompt content at roughly 192 KiB. Keep a conservative margin for its wrappers. */
 const PROMPT_CHUNK_BYTES = 128 * 1024;
 /** How often agy's conversation store is read for failed backend attempts while a turn has no output. */
@@ -1026,7 +1028,15 @@ function buildPrompt(
 		history = "";
 	}
 	const text = history ? `${history}\n\n${latestText}` : latestText;
-	for (const chunk of chunkUtf8(text)) blocks.push({ type: "text", text: chunk });
+	const resourcePrompt = features.embeddedContext && /^\s*\//.test(text);
+	for (const [index, chunk] of chunkUtf8(text).entries()) {
+		if (resourcePrompt) {
+			const uri = index === 0 ? PROMPT_URI : `${PROMPT_URI}?part=${index + 1}`;
+			blocks.push({ type: "resource", resource: { uri, mimeType: "text/plain", text: chunk } });
+		} else {
+			blocks.push({ type: "text", text: chunk });
+		}
+	}
 	if (features.images) {
 		for (const image of latest.images) blocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
 	}

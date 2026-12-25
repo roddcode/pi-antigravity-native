@@ -312,9 +312,15 @@ export class AcpProcess {
 
 	/** Send one prompt turn. No timeout here: the caller owns the silence guard and cancellation. */
 	async prompt(sessionId: string, prompt: AcpContentBlock[]): Promise<AcpPromptResult> {
-		const result = (await this.#rpc.request("session/prompt", { sessionId, prompt }, 0)) as AcpPromptResult | undefined;
-		if (!result || typeof result.stopReason !== "string") throw new Error("agy acp: session/prompt returned no stopReason");
-		return result;
+		try {
+			const result = (await this.#rpc.request("session/prompt", { sessionId, prompt }, 0)) as AcpPromptResult | undefined;
+			if (!result || typeof result.stopReason !== "string") throw new Error("agy acp: session/prompt returned no stopReason");
+			return result;
+		} catch (error) {
+			// Turn-level failures belong here too: handshake-only diagnostics would miss a failed prompt on a healthy process.
+			this.#lastError = `session/prompt: ${error instanceof Error ? error.message : String(error)}`;
+			throw error;
+		}
 	}
 
 	cancel(sessionId: string): void {

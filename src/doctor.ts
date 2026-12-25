@@ -18,6 +18,21 @@ export interface DoctorReport {
 	lines: string[];
 }
 
+/** Registration state of the `gentle-pi:usage-source/v1` descriptors this extension actually emitted. */
+export interface UsageSourceHealth {
+	/** True once the persisted sign-in mode was read; nothing is emitted before that. */
+	hydrated: boolean;
+	/** Providers whose usage-source descriptor is currently active. */
+	activeSources: readonly string[];
+}
+
+export interface DoctorOptions {
+	force?: boolean;
+	mode?: string;
+	/** Live extension registration state; omitted by callers that only hold a runtime. */
+	usageSourceHealth?: UsageSourceHealth;
+}
+
 /** True when running inside Gentle Shell (CLI or GPUI Desktop). */
 export function isGentleShellHost(env: NodeJS.ProcessEnv = process.env): boolean {
 	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
@@ -34,10 +49,7 @@ export function detectHost(mode?: string, env: NodeJS.ProcessEnv = process.env):
 	return `Pi (${mode ?? "tui"})`;
 }
 
-export async function buildDoctor(
-	runtime: AgyRuntime,
-	options: { force?: boolean; mode?: string } = {},
-): Promise<DoctorReport> {
+export async function buildDoctor(runtime: AgyRuntime, options: DoctorOptions = {}): Promise<DoctorReport> {
 	const account = runtime.account;
 	const provider = account ? providerIdFor(account) : "agy";
 	const lines: string[] = [account ? `pi-antigravity-native doctor · ${provider}` : "pi-antigravity-native doctor"];
@@ -83,9 +95,19 @@ export async function buildDoctor(
 	lines.push(
 		`process: ${pool.alive ? `running (pid ${pool.pid ?? "?"})` : "not running"}   sessions: ${pool.idle} reusable, ${pool.busy} busy`,
 	);
+	if (pool.lastError?.trim()) {
+		const detail = pool.lastError.trim().split(/\r?\n/).slice(-3).join(" | ");
+		lines.push(`last ACP error: ${redactForReport(detail)}`);
+	}
 	lines.push(
 		`coordination: pi-context rewrite registry hooks=${historyRewriteHookCount()} (ours included); /fresh cleanup registered`,
 	);
+	const usage = options.usageSourceHealth;
+	if (usage) {
+		if (!usage.hydrated) lines.push("usage-source: not hydrated (descriptors deferred until persisted sign-in mode is read)");
+		else if (usage.activeSources.length === 0) lines.push("usage-source: none registered (hydrated; quota unaddressable)");
+		else lines.push(`usage-source: registered for ${[...new Set(usage.activeSources)].sort().join(", ")} (hydrated)`);
+	}
 	const cachedQuota = getCachedQuota({
 		command: runtime.config.command,
 		geminiDir: account ? runtime.stateDir : undefined,

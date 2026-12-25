@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
 import { buildDoctor, sanitizeText } from "../src/doctor.ts";
+
+const FAKE_ACP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "helpers", "fake-acp.mjs");
 
 // The doctor report is the artifact users paste into a bug report, so these tests pin two rules the report has to keep:
 // it names the sign-in method that is actually in effect, and no free-text line it prints may leak the user's home.
@@ -27,6 +30,25 @@ async function withRuntime(fn: (runtime: AgyRuntime, home: string) => Promise<vo
 }
 
 const linesMatching = (lines: string[], prefix: string): string[] => lines.filter((line) => line.startsWith(prefix));
+
+/** A runtime stub whose handshake succeeds without starting agy, so report content can be tested in isolation. */
+function stubRuntime(
+	status: Partial<{ alive: boolean; pid: number | undefined; idle: number; busy: number; stderrTail: string; lastError: string | undefined }> = {},
+): AgyRuntime {
+	return {
+		config: { command: "agy" },
+		stateDir: path.join(os.homedir(), ".pi", "agent", "pi-agy-bridge"),
+		account: undefined,
+		identity: undefined,
+		authMode: "google",
+		observedWindows: new Map<string, number>(),
+		report: undefined,
+		pool: {
+			discover: async () => ({ configOptions: [], models: { availableModels: [] } }),
+			status: () => ({ alive: false, pid: undefined, idle: 0, busy: 0, stderrTail: "", ...status }),
+		},
+	} as unknown as AgyRuntime;
+}
 
 test("sanitizeText: replaces every home-prefixed path in free text, in either separator style", () => {
 	const home = "C:\\Users\\Alice";
@@ -81,25 +103,89 @@ test("doctor: the handshake failure it prints is sanitized, like every other pat
 test("doctor: agy's stderr tail is sanitized too", async () => {
 	// A stub runtime: the tail only exists on a live process, and what this test pins is how the doctor renders it.
 	const leaked = `${path.join(os.homedir(), ".gemini", "log", "agy.log")}: failed to read token`;
-	const runtime = {
-		config: { command: "agy" },
-		stateDir: path.join(os.homedir(), ".pi", "agent", "pi-agy-bridge"),
-		account: undefined,
-		identity: undefined,
-		authMode: "google",
-		observedWindows: new Map<string, number>(),
-		report: undefined,
-		pool: {
-			discover: async () => ({ configOptions: [], models: { availableModels: [] } }),
-			status: () => ({ alive: false, pid: undefined, idle: 0, busy: 0, stderrTail: leaked }),
-		},
-	} as unknown as AgyRuntime;
+	const runtime = stubRuntime({ stderrTail: leaked });
 	const lines = (await buildDoctor(runtime)).lines;
 	const text = lines.join("\n");
 	assert.equal(text.includes(leaked), false, `the tail is redacted:\n${text}`);
 	assert.match(text.replace(/\\/g, "/"), /agy stderr \(tail\): ~\/\.gemini\/log\/agy\.log: failed to read token/);
 	assert.ok(lines.includes("models (reported by agy): 0"), `no-discovery reports zero models:\n${text}`);
 	assert.equal(lines.some((line) => /^\s+agy\//.test(line)), false, `no static model lines:\n${text}`);
+});
+
+test("doctor: usage-source registration health reports hydrated descriptors, not-hydrated state, and unaddressable none", async () => {
+	const runtime = stubRuntime();
+	const registered = await buildDoctor(runtime, { usageSourceHealth: { hydrated: true, activeSources: ["agy-work", "agy"] } });
+	assert.ok(
+		registered.lines.includes("usage-source: registered for agy, agy-work (hydrated)"),
+		`registered descriptors are named:\n${registered.lines.join("\n")}`,
+	);
+	const notHydrated = await buildDoctor(runtime, { usageSourceHealth: { hydrated: false, activeSources: [] } });
+	assert.ok(
+		notHydrated.lines.includes("usage-source: not hydrated (descriptors deferred until persisted sign-in mode is read)"),
+		`not-hydrated state is stated:\n${notHydrated.lines.join("\n")}`,
+	);
+	const unaddressable = await buildDoctor(runtime, { usageSourceHealth: { hydrated: true, activeSources: [] } });
+	assert.ok(
+		unaddressable.lines.includes("usage-source: none registered (hydrated; quota unaddressable)"),
+		`unaddressable state is stated:\n${unaddressable.lines.join("\n")}`,
+	);
+	// Backwards-compatible: callers that pass only a runtime keep the previous report shape.
+	const omitted = await buildDoctor(runtime);
+	assert.equal(omitted.lines.some((line) => line.startsWith("usage-source:")), false, omitted.lines.join("\n"));
+	assert.equal(omitted.lines.some((line) => line.startsWith("last ACP error:")), false, omitted.lines.join("\n"));
+});
+
+test("doctor: the last ACP error is shown sanitized even when the handshake succeeded", async () => {
+	const homePath = path.join(os.homedir(), ".gemini", "log", "agy.log");
+	const leaked = `session/close: ${homePath}: Bearer abcdefghijklmnop AIzaSyntheticCredentialValue0000001 https://user:pass@example.com/x?access_token=abcdef123456`;
+	const runtime = stubRuntime({ lastError: leaked });
+	const report = await buildDoctor(runtime);
+	const text = report.lines.join("\n");
+	assert.equal(report.ok, true, `handshake succeeded:\n${text}`);
+	const line = linesMatching(report.lines, "last ACP error: ");
+	assert.equal(line.length, 1, `one last-error line:\n${text}`);
+	const normalized = line[0]!.replace(/\\/g, "/");
+	assert.match(normalized, /last ACP error: session\/close: ~\/\.gemini\/log\/agy\.log/);
+	assert.equal(text.includes(homePath), false, `home path leaked:\n${text}`);
+	assert.equal(text.includes("AIzaSyntheticCredentialValue0000001"), false, `token leaked:\n${text}`);
+	assert.equal(text.includes("Bearer abcdefghijklmnop"), false, `bearer token leaked:\n${text}`);
+	assert.equal(text.includes("access_token=abcdef123456"), false, `query credential leaked:\n${text}`);
+	assert.equal(text.includes("user:pass"), false, `URL credential leaked:\n${text}`);
+	assert.ok(line[0]!.includes("<redacted>"), `credential shapes are redacted:\n${line[0]}`);
+	assert.ok(line[0]!.includes("[redacted]@"), `URL credentials are redacted:\n${line[0]}`);
+});
+
+test("doctor: a turn-level ACP error from the real pool reaches the report after a successful handshake", async () => {
+	const home = await mkdtemp(path.join(os.tmpdir(), "agy-doctor-turn-error-"));
+	const runtime = new AgyRuntime({
+		env: { PI_AGY_COMMAND: process.execPath, PI_AGY_HOME: home, PI_AGY_RESUME: "0" },
+		pool: { buildArgs: () => [FAKE_ACP] },
+	});
+	try {
+		const lease = await runtime.pool.acquire({
+			piSessionId: undefined,
+			chain: ["seed"],
+			latestCount: 1,
+			modelId: "gemini-4-neon",
+			thoughtLevel: undefined,
+			systemAppend: "",
+		});
+		await assert.rejects(
+			lease.process.prompt(lease.acpSessionId, [{ type: "text", text: "[SCENARIO:QUOTA]" }]),
+			/RESOURCE_EXHAUSTED/,
+		);
+		assert.match(lease.process.lastError ?? "", /session\/prompt: .*RESOURCE_EXHAUSTED/);
+		await lease.finish({ reusable: false });
+		assert.match(runtime.pool.status().lastError ?? "", /session\/prompt: .*RESOURCE_EXHAUSTED/);
+		const report = await buildDoctor(runtime, { force: true });
+		assert.equal(report.ok, true, report.lines.join("\n"));
+		const line = linesMatching(report.lines, "last ACP error: ");
+		assert.equal(line.length, 1, `one last-error line:\n${report.lines.join("\n")}`);
+		assert.match(line[0]!, /RESOURCE_EXHAUSTED/);
+	} finally {
+		await runtime.dispose();
+		await rm(home, { recursive: true, force: true });
+	}
 });
 
 test("doctor: the one-line summary stays first and the verdict stays last", async () => {

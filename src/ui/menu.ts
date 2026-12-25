@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_ACCOUNT, labelFor, maskEmail, validateAccountName, validateApiKey, type RequestLoginCode } from "../accounts.ts";
 import type { AccountManager, AccountView } from "../account-manager.ts";
-import { buildDoctor, buildStatus } from "../doctor.ts";
+import { buildDoctor, buildStatus, type UsageSourceHealth } from "../doctor.ts";
 import { CONFIG_ENV_NAMES } from "../config.ts";
 import { describeError } from "../errors.ts";
 import { showPanel, type PanelItem, type PanelView } from "./panel.ts";
@@ -59,6 +59,8 @@ export function accountDetail(view: AccountView): string[] {
 export interface MenuDeps {
 	manager: AccountManager;
 	notify: Notify;
+	/** Live usage-source registration health of the running extension, when available. */
+	usageSourceHealth?: () => UsageSourceHealth | undefined;
 }
 
 /** Build the main menu view from the current account state. Pure apart from reading the manager. */
@@ -343,10 +345,17 @@ export async function promptRemove(manager: AccountManager, id: string, ctx: Ctx
 	}
 }
 
-export async function doctorText(manager: AccountManager, id: string): Promise<{ ok: boolean; text: string }> {
+export async function doctorText(
+	manager: AccountManager,
+	id: string,
+	options: { usageSourceHealth?: UsageSourceHealth } = {},
+): Promise<{ ok: boolean; text: string }> {
 	const runtime = manager.runtimeFor(id);
 	if (!runtime) return { ok: false, text: `pi-agy-bridge: account "${id}" is not active` };
-	const report = await buildDoctor(runtime, { force: true });
+	const report = await buildDoctor(runtime, {
+		force: true,
+		...(options.usageSourceHealth ? { usageSourceHealth: options.usageSourceHealth } : {}),
+	});
 	return { ok: report.ok, text: report.lines.join("\n") };
 }
 
@@ -364,7 +373,13 @@ export async function statusText(manager: AccountManager): Promise<string> {
 		.join("\n");
 }
 
-async function accountPage(manager: AccountManager, id: string, ctx: Ctx, notify: Notify): Promise<void> {
+async function accountPage(
+	manager: AccountManager,
+	id: string,
+	ctx: Ctx,
+	notify: Notify,
+	usageSourceHealth?: () => UsageSourceHealth | undefined,
+): Promise<void> {
 	while (true) {
 		await manager.load();
 		const view = (await manager.views()).find((entry) => entry.account.id === id);
@@ -372,7 +387,7 @@ async function accountPage(manager: AccountManager, id: string, ctx: Ctx, notify
 		const picked = await showPanel(ctx.ui.custom, accountActionsView(view, manager.loginRunning(id)));
 		if (picked === null || picked === "back") return;
 		try {
-			if ((await runAccountAction(manager, id, picked, ctx, notify)) === "removed") return;
+			if ((await runAccountAction(manager, id, picked, ctx, notify, usageSourceHealth)) === "removed") return;
 		} catch (error) {
 			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
 		}
@@ -393,7 +408,7 @@ export async function runMenu(deps: MenuDeps, ctx: Ctx, initialGroup?: string): 
 		if (picked === null) return;
 		group = view.items.find((item) => item.id === picked)?.group ?? group;
 		try {
-			await dispatch(picked, deps, ctx, (id) => accountPage(manager, id, ctx, notify));
+			await dispatch(picked, deps, ctx, (id) => accountPage(manager, id, ctx, notify, deps.usageSourceHealth));
 		} catch (error) {
 			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
 		}
@@ -439,7 +454,7 @@ async function dispatch(picked: string, deps: MenuDeps, ctx: Ctx, openAccount: (
 			notify(await statusText(manager), "info");
 			return;
 		case "doctor": {
-			const report = await doctorText(manager, arg ?? DEFAULT_ACCOUNT);
+			const report = await doctorText(manager, arg ?? DEFAULT_ACCOUNT, { usageSourceHealth: deps.usageSourceHealth?.() });
 			notify(report.text, report.ok ? "info" : "error");
 			return;
 		}
@@ -473,7 +488,7 @@ async function runFallbackMenu(deps: MenuDeps, ctx: Ctx): Promise<void> {
 				const action = await ctx.ui.select(`pi-agy-bridge · ${account.provider}`, actionLabels);
 				const chosen = actions[actionLabels.indexOf(action ?? "")];
 				if (!chosen || chosen.id === "back") return;
-				await runAccountAction(manager, id, chosen.id, ctx, notify);
+				await runAccountAction(manager, id, chosen.id, ctx, notify, deps.usageSourceHealth);
 			});
 		} catch (error) {
 			notify(`pi-agy-bridge: ${describeError(error)}`, "error");
@@ -488,6 +503,7 @@ export async function runAccountAction(
 	action: string,
 	ctx: Ctx,
 	notify: Notify,
+	usageSourceHealth?: () => UsageSourceHealth | undefined,
 ): Promise<"done" | "removed"> {
 	const view = (await manager.views()).find((entry) => entry.account.id === id);
 	if (!view) throw new Error(`no account "${id}"`);
@@ -543,7 +559,7 @@ export async function runAccountAction(
 			notify(`pi-agy-bridge: ${provider} reset`, "info");
 			break;
 		case "doctor": {
-			const report = await doctorText(manager, id);
+			const report = await doctorText(manager, id, { usageSourceHealth: usageSourceHealth?.() });
 			notify(report.text, report.ok ? "info" : "error");
 			break;
 		}
