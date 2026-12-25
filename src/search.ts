@@ -173,7 +173,7 @@ function selectDefaultModel(discovery: Discovery): { modelId: string; thoughtLev
 
 function buildPromptText(query: string, instruction: string | undefined): string {
 	const lines = [
-		"Use the search_web tool to search the web for the query below.",
+		"Use the search_web tool to search the web for the query below. Do not use any other tool.",
 		`Query: ${query}`,
 	];
 	if (instruction) lines.push(`Focus: ${instruction}`);
@@ -459,6 +459,7 @@ export class SearchToolController {
 	readonly #home: () => string;
 	#enabled = false;
 	#registered = false;
+	#problem: string | undefined;
 
 	constructor(pi: SearchToolHost, runtime: AgyRuntime, home: () => string = () => runtime.config.home) {
 		this.#pi = pi;
@@ -468,6 +469,11 @@ export class SearchToolController {
 
 	get enabled(): boolean {
 		return this.#enabled;
+	}
+
+	/** Why an enabled tool is not actually offered (another extension owns the name). */
+	get problem(): string | undefined {
+		return this.#problem;
 	}
 
 	async load(): Promise<void> {
@@ -485,6 +491,7 @@ export class SearchToolController {
 		}
 		await writeSearchEnabled(this.#home(), false);
 		this.#enabled = false;
+		this.#problem = undefined;
 		this.#deactivate();
 	}
 
@@ -495,7 +502,8 @@ export class SearchToolController {
 			this.#assertAvailable();
 			this.#activate();
 		} catch (error) {
-			reportError?.(describeError(error));
+			this.#problem = describeError(error);
+			reportError?.(this.#problem);
 		}
 	}
 
@@ -541,6 +549,7 @@ export class SearchToolController {
 	}
 
 	#activate(): void {
+		this.#problem = undefined;
 		if (!this.#registered) {
 			this.#pi.registerTool(this.#createTool());
 			this.#registered = true;

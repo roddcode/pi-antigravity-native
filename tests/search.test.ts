@@ -379,6 +379,7 @@ test("google_search: success returns a bounded answer with sources from a fresh 
 		assert.equal(sent.text.includes("latest pi release"), true, "query reaches agy");
 		assert.equal(sent.text.includes("Prefer official sources"), true, "instruction focus reaches agy");
 		assert.equal(sent.text.includes("search_web"), true, "prompt asks agy for its native search_web");
+		assert.match(sent.text, /Do not use any other tool\./);
 		assert.equal(sent.text.includes("conversation.md"), false, "no Pi conversation history is sent");
 		assert.equal(sent.text.includes("<pi_tool_call>"), false, "no Pi system prompt or tool protocol is sent");
 		assert.deepEqual(
@@ -673,6 +674,9 @@ test("google_search: a conflicting google_search from another extension fails en
 			false,
 			"startup does not register over another extension's tool",
 		);
+		const conflicted = await duplicate.command("search");
+		assert.equal(conflicted[0]!.level, "warning");
+		assert.match(conflicted[0]!.message, /google_search is on but unavailable: .*another extension/);
 		duplicate.host.active.push("google_search");
 		await duplicate.command("search off");
 		assert.ok(duplicate.host.active.includes("google_search"), "search off leaves another extension's tool active");

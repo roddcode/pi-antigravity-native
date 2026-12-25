@@ -253,6 +253,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
 					search: {
 						enabled: () => search.enabled,
+						problem: () => search.problem,
 						set: (enabled) => search.setEnabled(enabled),
 					},
 				});
@@ -374,6 +375,8 @@ export interface HandleCallbacks {
 	/** Optional google_search tool state for `/agy-native search`. */
 	search?: {
 		enabled(): boolean | Promise<boolean>;
+		/** Set when the tool is on but another extension owns its name. */
+		problem?(): string | undefined;
 		set(enabled: boolean): Promise<void>;
 	};
 }
@@ -412,6 +415,11 @@ export async function handle(
 			const arg = (first ?? "").toLowerCase();
 			if (!arg) {
 				const enabled = callbacks?.search ? await callbacks.search.enabled() : await readSearchEnabled(manager.home);
+				const problem = enabled ? callbacks?.search?.problem?.() : undefined;
+				if (problem) {
+					say(`pi-antigravity-native: google_search is on but unavailable: ${problem}`, "warning");
+					return;
+				}
 				say(
 					enabled
 						? "pi-antigravity-native: google_search is on (each search spends Antigravity quota)"
