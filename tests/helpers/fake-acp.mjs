@@ -152,17 +152,20 @@ function extractPromptText(params) {
 /** Only the newest input of a prompt: a replayed history also carries earlier scenario markers. */
 function extractLatestText(params) {
 	const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
-	const texts = blocks.map((b) => (typeof b?.text === "string" ? b.text : ""));
+	const texts = blocks.map((b) =>
+		typeof b?.text === "string" ? b.text : typeof b?.resource?.text === "string" ? b.resource.text : "",
+	);
 	return texts.filter(Boolean).at(-1) ?? "";
 }
 
 /** Test side-channel (`FAKE_ACP_PROMPT_LOG`, relative to this process's cwd): every prompt this fake received, so a test
- *  can prove what did or did not reach the wire. The prompt itself is never changed. */
-function logPrompt(sid, text) {
+ *  can prove what did or did not reach the wire. The message carries the flattened `text` (legacy consumers) and the
+ *  exact wire `blocks` it was built from. The prompt itself is never changed. */
+function logPrompt(sid, text, blocks) {
 	const file = process.env.FAKE_ACP_PROMPT_LOG;
 	if (!file) return;
 	try {
-		appendFileSync(file, `${JSON.stringify({ sid, text })}\n`);
+		appendFileSync(file, `${JSON.stringify({ sid, text, blocks: Array.isArray(blocks) ? blocks : [] })}\n`);
 	} catch {
 		// A test aid: a bad path must not change what this fake answers on the protocol.
 	}
@@ -201,7 +204,7 @@ rl.on("line", (line) => {
 				protocolVersion: 1,
 				agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
 				agentCapabilities: {
-					promptCapabilities: { embeddedContext: true, image: true },
+					promptCapabilities: { embeddedContext: process.env.FAKE_ACP_NO_EMBEDDED_CONTEXT !== "1", image: true },
 					sessionCapabilities: {
 						close: {},
 						resume: {},
@@ -358,7 +361,7 @@ rl.on("line", (line) => {
 		// The conversation as it stood before this prompt, for the report scenario below.
 		const report = latest.includes("[SCENARIO:RESUME_REPORT]") ? resumeReport(sid, conversationSummary(sid)) : undefined;
 		appendInputStep(sid, text);
-		logPrompt(sid, text);
+		logPrompt(sid, text, params?.prompt);
 
 		if (report) {
 			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: report } });
