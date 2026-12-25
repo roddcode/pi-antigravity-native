@@ -213,6 +213,9 @@ test("doctor helpers: detectHost, isGentleShellHost and sanitizePath redact home
 	assert.equal(detectHost("rpc", {}), "Pi (RPC)");
 	assert.equal(isGentleShellHost({ PI_CODING_AGENT_DIR: "C:\\Users\\Alice\\.gentle-shell\\agent" }), true);
 	assert.equal(isGentleShellHost({ GENTLE_SHELL: "1" }), true);
+	// `gentle-shell --home <dir>` and `--link` use another agent dir; the launcher still sets this variable.
+	assert.equal(isGentleShellHost({ GENTLE_SHELL_USER_PI_HOME: "C:\\Users\\Alice\\.pi\\agent", PI_CODING_AGENT_DIR: "D:\\custom" }), true);
+	assert.equal(isGentleShellHost({ PI_CODING_AGENT: "true" }), false);
 	assert.equal(isGentleShellHost({}), false);
 	assert.equal(sanitizePath("C:\\Users\\Alice\\.pi\\agent\\state", "C:\\Users\\Alice"), "~/.pi/agent/state");
 	// The home prefix must end at a path boundary: a sibling account named after a prefix of the home is not the home.

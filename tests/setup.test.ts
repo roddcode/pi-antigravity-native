@@ -278,3 +278,12 @@ test("setup: quota line names each group and window, and skips disabled windows"
 		"Gemini Models 47% left (5h), 43% left (weekly); Claude and GPT models 100% left (weekly)",
 	);
 });
+
+test("doctor: the command reports the host mode it runs in", async () => {
+	await withManager(async (manager) => {
+		const notices: string[] = [];
+		const ctx = { mode: "rpc", hasUI: false, ui: {} } as unknown as ExtensionCommandContext;
+		await handle(manager, "doctor", ctx, (message) => void notices.push(message));
+		assert.match(notices.join("\n"), /^host: .*\(RPC\)/m);
+	});
+});

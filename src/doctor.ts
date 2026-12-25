@@ -36,7 +36,7 @@ export interface DoctorOptions {
 /** True when running inside Gentle Shell (CLI or GPUI Desktop). */
 export function isGentleShellHost(env: NodeJS.ProcessEnv = process.env): boolean {
 	const agentDir = (env.PI_CODING_AGENT_DIR ?? "").toLowerCase();
-	return Boolean(env.GENTLE_SHELL || env.GENTLE_SHELL_VERSION) || agentDir.includes(".gentle-shell");
+	return Boolean(env.GENTLE_SHELL || env.GENTLE_SHELL_VERSION || env.GENTLE_SHELL_USER_PI_HOME) || agentDir.includes(".gentle-shell");
 }
 
 /** Detect the host surface (Pi CLI, Gentle Shell CLI, or Gentle Shell Desktop RPC). */

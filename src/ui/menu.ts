@@ -348,12 +348,13 @@ export async function promptRemove(manager: AccountManager, id: string, ctx: Ctx
 export async function doctorText(
 	manager: AccountManager,
 	id: string,
-	options: { usageSourceHealth?: UsageSourceHealth } = {},
+	options: { mode?: string; usageSourceHealth?: UsageSourceHealth } = {},
 ): Promise<{ ok: boolean; text: string }> {
 	const runtime = manager.runtimeFor(id);
 	if (!runtime) return { ok: false, text: `pi-antigravity-native: account "${id}" is not active` };
 	const report = await buildDoctor(runtime, {
 		force: true,
+		mode: options.mode,
 		...(options.usageSourceHealth ? { usageSourceHealth: options.usageSourceHealth } : {}),
 	});
 	return { ok: report.ok, text: report.lines.join("\n") };
@@ -454,7 +455,7 @@ async function dispatch(picked: string, deps: MenuDeps, ctx: Ctx, openAccount: (
 			notify(await statusText(manager), "info");
 			return;
 		case "doctor": {
-			const report = await doctorText(manager, arg ?? DEFAULT_ACCOUNT, { usageSourceHealth: deps.usageSourceHealth?.() });
+			const report = await doctorText(manager, arg ?? DEFAULT_ACCOUNT, { mode: ctx.mode, usageSourceHealth: deps.usageSourceHealth?.() });
 			notify(report.text, report.ok ? "info" : "error");
 			return;
 		}
@@ -559,7 +560,7 @@ export async function runAccountAction(
 			notify(`pi-antigravity-native: ${provider} reset`, "info");
 			break;
 		case "doctor": {
-			const report = await doctorText(manager, id, { usageSourceHealth: usageSourceHealth?.() });
+			const report = await doctorText(manager, id, { mode: ctx.mode, usageSourceHealth: usageSourceHealth?.() });
 			notify(report.text, report.ok ? "info" : "error");
 			break;
 		}

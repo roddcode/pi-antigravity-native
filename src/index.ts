@@ -541,6 +541,7 @@ export async function handle(
 			return;
 		case "doctor": {
 			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT, {
+				mode: ctx.mode,
 				usageSourceHealth: callbacks?.usageSourceHealth?.(),
 			});
 			say(report.text, report.ok ? "info" : "error");
