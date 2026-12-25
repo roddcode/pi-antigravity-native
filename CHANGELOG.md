@@ -6,6 +6,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 
 ### Added
 - **Guided first run (`/agy-native setup`):** checks that `agy` is found, the handshake and sign-in work, models are discovered and quota when available. It prints one pass/fail line per step, stops at the first failure with the exact next action, spends no model turn and works without a TUI. Quota failing or being unavailable is informational and never fails setup. It appears in completions and help.
+- **Optional `google_search` tool:** `/agy-native search on|off` persists the choice under the bridge home and toggles the tool at once (`/agy-native search` prints its state). It is off by default and hidden from the model. Each call opens a fresh one-shot default-agent session on the default account's shared pool and process, selects the default model at its lowest advertised thinking level, sends no Pi history or system prompt, and closes the session afterwards. A result is returned only when a completed native `search_web` call was observed; answers are bounded and framed as untrusted web content with source links kept as returned. Every permission request stays rejected; abort cancels the ACP turn promptly; a bounded total timeout and quota, auth or missing-`agy` errors surface readably without retry.
 - **Spanish README:** `README.es.md` mirrors `README.md`, with language links at the top of both files, and ships in the npm tarball.
 - **Gallery image:** `README.md` displays a hero image and `package.json` declares `pi.image` with its public URL.
 

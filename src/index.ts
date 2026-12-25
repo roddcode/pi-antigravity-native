@@ -21,6 +21,7 @@ import {
 } from "./quota.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
+import { readSearchEnabled, SearchToolController, writeSearchEnabled } from "./search.ts";
 import { setupText, type SetupDeps } from "./setup.ts";
 import {
 	doctorText,
@@ -39,6 +40,7 @@ import {
 const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "menu", label: "menu", description: "Open the accounts & settings overlay" },
 	{ value: "setup", label: "setup", description: "Guided first run for the default account: agy, sign-in, models, quota (no model turn)" },
+	{ value: "search", label: "search [on|off]", description: "Optional google_search tool (off by default; each search spends Antigravity quota)" },
 	{ value: "status", label: "status", description: "One line per account: process, sessions, sign-in state" },
 	{ value: "accounts", label: "accounts", description: "List accounts, providers and recorded emails" },
 	{ value: "add", label: "add <id> [alias]", description: "Add an Antigravity account and sign it in" },
@@ -102,6 +104,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	const runtime = new AgyRuntime();
 	const manager = new AccountManager({ host: pi, defaultRuntime: runtime });
 	manager.registerDefault();
+	const search = new SearchToolController(pi, runtime);
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 	const quotaAlerts = new QuotaAlertTracker();
@@ -248,6 +251,10 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
 					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
+					search: {
+						enabled: () => search.enabled,
+						set: (enabled) => search.setEnabled(enabled),
+					},
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -275,6 +282,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
+		search.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
 		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
 	});
@@ -320,6 +328,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	});
 
 	await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
+	await search.load().catch((error: unknown) => runtime.trace(`search setting: load failed: ${describeError(error)}`));
 	hydrated = true;
 	registerGentleUsageSources();
 }
@@ -333,6 +342,14 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 	}
 	const sub = parts[0];
 	if (parts.length > 2) return null; // the account is the only argument that completes
+	if (sub === "search") {
+		const typed = parts[1] ?? "";
+		const options = [
+			{ value: "search on", label: "on", description: "Expose google_search; each search spends Antigravity quota" },
+			{ value: "search off", label: "off", description: "Hide google_search" },
+		].filter((entry) => entry.label.startsWith(typed));
+		return options.length ? options : null;
+	}
 	if (!["login", "alias", "email", "enable", "disable", "remove", "check", "models", "reset", "doctor", "quota", "apikey", "use-agy-login"].includes(sub)) return null;
 	const typed = parts[1] ?? "";
 	const ids = [
@@ -354,6 +371,11 @@ export interface HandleCallbacks {
 	usageSourceHealth?: () => UsageSourceHealth;
 	/** Test seam for `/agy-native setup` dependencies (quota etc.); production passes none. */
 	setupDeps?: Partial<SetupDeps>;
+	/** Optional google_search tool state for `/agy-native search`. */
+	search?: {
+		enabled(): boolean | Promise<boolean>;
+		set(enabled: boolean): Promise<void>;
+	};
 }
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -384,6 +406,33 @@ export async function handle(
 		case "setup": {
 			const report = await setupText(manager, callbacks?.setupDeps);
 			say(report.text, report.ok ? "info" : "error");
+			return;
+		}
+		case "search": {
+			const arg = (first ?? "").toLowerCase();
+			if (!arg) {
+				const enabled = callbacks?.search ? await callbacks.search.enabled() : await readSearchEnabled(manager.home);
+				say(
+					enabled
+						? "pi-antigravity-native: google_search is on (each search spends Antigravity quota)"
+						: "pi-antigravity-native: google_search is off (each search spends Antigravity quota; /agy-native search on enables it)",
+					"info",
+				);
+				return;
+			}
+			if (arg !== "on" && arg !== "off") {
+				say("Usage: /agy-native search [on|off]", "warning");
+				return;
+			}
+			const enable = arg === "on";
+			if (callbacks?.search) await callbacks.search.set(enable);
+			else await writeSearchEnabled(manager.home, enable);
+			say(
+				enable
+					? "pi-antigravity-native: google_search on (each search spends Antigravity quota)"
+					: "pi-antigravity-native: google_search off",
+				"info",
+			);
 			return;
 		}
 		case "menu":

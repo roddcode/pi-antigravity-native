@@ -86,6 +86,25 @@ if (argv.includes("--external-prompt")) {
 
 logInvocation();
 const activeCancels = new Map();
+/** Server-to-client requests awaiting a reply from the bridge (permission policy checks). */
+const clientReplies = new Map();
+let serverRequestSeq = 0;
+const eventLogFile = process.env.FAKE_ACP_EVENT_LOG;
+function logEvent(event) {
+	if (!eventLogFile) return;
+	try {
+		appendFileSync(eventLogFile, `${JSON.stringify({ pid: process.pid, ...event })}\n`);
+	} catch {
+		// A test aid: a bad path must not change what this fake answers on the protocol.
+	}
+}
+function requestClient(method, params) {
+	const id = `fake-server-${++serverRequestSeq}`;
+	return new Promise((resolve) => {
+		clientReplies.set(id, resolve);
+		send({ jsonrpc: "2.0", id, method, params });
+	});
+}
 /** How this process opened each session (`new` or `resume`) and the config options applied to it. */
 const sessions = new Map();
 let resumeCalls = 0;
@@ -196,6 +215,16 @@ rl.on("line", (line) => {
 	}
 	const { id, method, params } = msg;
 
+	// Response from the bridge to a server-to-client request (e.g. session/request_permission).
+	if (method === undefined && id !== undefined && id !== null) {
+		const resolve = clientReplies.get(id);
+		if (resolve) {
+			clientReplies.delete(id);
+			resolve(msg);
+		}
+		return;
+	}
+
 	if (method === "initialize") {
 		send({
 			jsonrpc: "2.0",
@@ -223,6 +252,7 @@ rl.on("line", (line) => {
 	}
 
 	if (method === "session/new") {
+		logEvent({ event: "session/new", signedOut: process.env.FAKE_ACP_SIGNED_OUT === "1" });
 		if (process.env.FAKE_ACP_SIGNED_OUT === "1") {
 			send({ jsonrpc: "2.0", id, error: { code: -32000, message: "agy authentication required (not logged in)" } });
 			return;
@@ -231,6 +261,7 @@ rl.on("line", (line) => {
 		const sessionId = randomUUID();
 		const state = sessionState("new");
 		sessions.set(sessionId, state);
+		logEvent({ event: "session/new/ok", sessionId });
 		if (process.env.FAKE_ACP_NO_MODELS === "1") {
 			send({ jsonrpc: "2.0", id, result: { sessionId, configOptions: [] } });
 			return;
@@ -340,6 +371,7 @@ rl.on("line", (line) => {
 	}
 
 	if (method === "session/set_config_option") {
+		logEvent({ event: "set_config", sessionId: params?.sessionId, configId: params?.configId, value: params?.value });
 		const state = sessions.get(params?.sessionId);
 		if (state && process.env.FAKE_ACP_IGNORE_CONFIG !== "1") {
 			if (params.configId === "model" && typeof params.value === "string") state.model = params.value;
@@ -350,12 +382,14 @@ rl.on("line", (line) => {
 	}
 
 	if (method === "session/close") {
+		logEvent({ event: "session/close", sessionId: params?.sessionId });
 		send({ jsonrpc: "2.0", id, result: {} });
 		return;
 	}
 
 	if (method === "session/cancel") {
 		const sid = params?.sessionId;
+		logEvent({ event: "session/cancel", sessionId: sid });
 		const cancel = activeCancels.get(sid);
 		if (cancel) cancel();
 		if (id !== undefined) send({ jsonrpc: "2.0", id, result: {} });
@@ -370,6 +404,7 @@ rl.on("line", (line) => {
 		const report = latest.includes("[SCENARIO:RESUME_REPORT]") ? resumeReport(sid, conversationSummary(sid)) : undefined;
 		appendInputStep(sid, text);
 		logPrompt(sid, text, params?.prompt);
+		logEvent({ event: "session/prompt", sessionId: sid });
 
 		if (report) {
 			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: report } });
@@ -396,6 +431,171 @@ rl.on("line", (line) => {
 				content: { type: "text", text: `Echo sid=${sid} text=${latest.replace(/\s+/g, " ").slice(0, 300)}` },
 			});
 			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_OK]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				args: { query: "synthetic query" },
+				status: "in_progress",
+				kind: "search",
+			});
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call_update",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				status: "completed",
+				content: [
+					{
+						type: "content",
+						content: {
+							type: "text",
+							text: "Source: https://vertexaisearch.cloud.google.com/grounding-api-redirect/SEARCH_UPDATE?x=1",
+						},
+					},
+				],
+			});
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: {
+					type: "text",
+					text: "Grounded answer.\nSources:\n- [1](https://vertexaisearch.cloud.google.com/grounding-api-redirect/SEARCH_ANSWER?authuser=0&x=1)",
+				},
+			});
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_PERMISSION]")) {
+			void (async () => {
+				sendUpdate(sid, {
+					sessionUpdate: "tool_call",
+					toolCallId: "call_search_fixed",
+					name: "search_web",
+					args: { query: "synthetic query" },
+					status: "in_progress",
+					kind: "search",
+				});
+				const reply = await requestClient("session/request_permission", {
+					sessionId: sid,
+					toolCall: { sessionId: sid, toolCallId: "call_search_fixed", title: "search_web" },
+					options: [
+						{ optionId: "allow_search", name: "Allow", kind: "allow_once" },
+						{ optionId: "reject_search", name: "Reject", kind: "reject_once" },
+					],
+				});
+				logEvent({ event: "permission_reply", result: reply.result ?? null, error: reply.error ?? null });
+				sendUpdate(sid, {
+					sessionUpdate: "tool_call_update",
+					toolCallId: "call_search_fixed",
+					name: "search_web",
+					status: "completed",
+				});
+				sendUpdate(sid, {
+					sessionUpdate: "agent_message_chunk",
+					content: { type: "text", text: "Permission-checked answer." },
+				});
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			})();
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_ABORT]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				args: { query: "synthetic query" },
+				status: "in_progress",
+				kind: "search",
+			});
+			activeCancels.set(sid, () => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_TIMEOUT]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				args: { query: "synthetic query" },
+				status: "in_progress",
+				kind: "search",
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_NO_COMPLETION]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				args: { query: "synthetic query" },
+				status: "in_progress",
+				kind: "search",
+			});
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ungrounded answer." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_NO_TOOL]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer without any search tool." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_OTHER_TOOL]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_other_fixed",
+				name: "run_command",
+				args: { CommandLine: "echo should-not-run" },
+				status: "in_progress",
+			});
+			const fallback = setTimeout(() => {
+				activeCancels.delete(sid);
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Continued after other tool." } });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			}, 1_500);
+			activeCancels.set(sid, () => {
+				clearTimeout(fallback);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:SEARCH_LONG]")) {
+			const links = Array.from(
+				{ length: 12 },
+				(_, index) => `https://vertexaisearch.cloud.google.com/grounding-api-redirect/LINK_${index}?x=${index}`,
+			);
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				args: { query: "synthetic query" },
+				status: "in_progress",
+				kind: "search",
+			});
+			sendUpdate(sid, {
+				sessionUpdate: "tool_call_update",
+				toolCallId: "call_search_fixed",
+				name: "search_web",
+				status: "completed",
+			});
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Long answer start. ${links.join(" ")} ${"x".repeat(20_000)}` },
+			});
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
 			return;
 		}
 

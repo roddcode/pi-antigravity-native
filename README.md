@@ -43,6 +43,7 @@ charges for a normal session.
   view; standalone Pi gets a status chip with warnings at 20% and 0%. Reading them spends no
   model turn on the `agy` versions measured.
 - **New models without an update.** Models and thinking levels come from `agy` itself.
+- **Optional web search for any model.** `/agy-native search on` exposes a `google_search` tool answered by `agy`'s native `search_web` through the same default account. It is off by default because each call spends Antigravity quota, and its results are untrusted web content returned with source links.
 - **Several accounts.** Each extra account gets its own provider (`agy-<alias>`). Quota is
   available for the default Google account only.
 - **Errors you can report.** Failures carry a stable code, and `/agy-native doctor` prints a
@@ -58,7 +59,8 @@ How each part works: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 Subagent sessions inherit the `agy/*` providers of the session that starts them. Keep your
 usual model as the main agent and assign an `agy/*` model to the subagents that explore,
-write tests or review.
+write tests or review. In-process subagent children skip this extension's registration
+(`PI_SUBAGENT_CHILD`), so `google_search` is registered by the parent session only.
 
 ## Commands
 
@@ -66,6 +68,7 @@ write tests or review.
 |---|---|
 | `/agy-native` | Accounts and settings menu in TUI; status summary in RPC/headless |
 | `/agy-native setup` | Guided first run for the default account: `agy`, sign-in, models, quota; no model turn |
+| `/agy-native search [on\|off]` | Enable or disable `google_search` (off by default; each search spends Antigravity quota); without an argument prints its state |
 | `/agy-native menu` / `status` / `accounts` | Overlay; process, sessions and sign-in state; accounts, providers and masked emails |
 | `/agy-native add <id> [alias]` / `login <id>` | Add an account (`agy-<alias>`); sign an extra account in through `agy acp --login` |
 | `/agy-native apikey <id>` / `use-agy-login <id>` | Set or clear a Gemini API key (interactive UI only); return to the `agy` Google login |

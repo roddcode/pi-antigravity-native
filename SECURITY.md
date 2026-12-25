@@ -12,6 +12,7 @@ Primary risks:
 3. **Credential leakage or cross-account spending:** Exported `GEMINI_API_KEY` variables or misrouted multi-account tokens could silently bill the wrong account.
 4. **Secret or path leakage in diagnostics/logs:** Sharing `/agy-native doctor` output could expose usernames, emails, or tokens.
 5. **Prompt routed into `agy`'s control plane:** leading-slash user input sent as a text block can be interpreted by `agy`'s own slash commands instead of reaching the model.
+6. **Untrusted web content and quota spend through `google_search`:** queries go to Google through `agy`'s native `search_web` using the default account's Antigravity quota, and the returned answer and links are untrusted content.
 
 ## Controls & boundaries
 
@@ -27,7 +28,7 @@ Primary risks:
 - Isolated `--gemini-dir` settings (`src/acp/staging.ts`) set `toolPermission: "strict"` and `agentMode: ""` so `agy` asks before every file or command tool.
 - The ACP client declares no file or terminal capabilities and answers every `session/request_permission` with a reject option (`src/acp/connection.ts`).
 - Intercepted calls are translated into Pi `toolCall`s (`src/native-tools.ts`) so **Pi's own permission gates** remain the sole execution authority.
-- **Known limitation:** `agy` built-in tools that do not request permission (e.g., `search_web`, `invoke_subagent`) cannot be blocked at the ACP permission hook; the tool protocol instructs the model not to call them.
+- **Known limitation:** `agy` built-in tools that do not request permission cannot be blocked at the ACP permission hook; the optional `google_search` tool intentionally uses `search_web` for one-shot searches, and the tool protocol instructs the model not to call other such tools (for example `invoke_subagent`) during normal conversation.
 
 ### 3. Untrusted tool output framing
 - Tool results returned to the model are wrapped in a code fence strictly longer than any backtick run inside the output, with sanitized attributes (`src/tool-protocol.ts`), preventing forged result boundaries.
@@ -39,7 +40,13 @@ Primary risks:
 - The routing never inserts zero-width characters, escaping, prefixes, or modifications to user bytes.
 - **Residual boundary:** when `promptCapabilities.embeddedContext` is false or unavailable, leading-slash prompt text falls back to `{ type: "text" }` verbatim, and `agy`'s own slash-command dispatch on that input is outside the bridge's control. Prose containing mid-sentence slash text also stays in `{ type: "text" }` blocks.
 
-### 5. Process & filesystem hygiene
+### 5. Optional `google_search` tool
+- Off by default and not exposed to the model while off; `/agy-native search on|off` persists the choice under the bridge home and applies it at once. A conflicting `google_search` from another extension fails enabling readably instead of crashing startup.
+- Queries go to Google through `agy`'s native `search_web` on the default account's existing pool and process. Each call uses a fresh one-shot default-agent session with no Pi history or system prompt, and the bridge makes no extra network requests. Source links (`https://vertexaisearch.cloud.google.com/grounding-api-redirect/...`) are kept as returned.
+- Search results are untrusted web content: output is bounded and framed as untrusted data in the tool result, never executed. A result is returned only after a completed `search_web` call was observed; other native tool attempts are not executed by Pi, and every permission request is still rejected by the deny-everything ACP policy.
+- Abort cancels the ACP turn promptly, a bounded total timeout applies, and quota, auth or missing-`agy` failures surface as readable errors without retry. In-process subagent children return early from the extension (`PI_SUBAGENT_CHILD`), so the tool is registered by the parent extension instance only.
+
+### 6. Process & filesystem hygiene
 - All child processes are spawned with `shell: false` (no shell injection).
 - Process-tree teardown uses identity-checked `System32\taskkill.exe` on Windows and process-group signals on POSIX (`src/acp/process-tree.ts`).
 - Diagnostics (`src/doctor.ts`) mask emails (`maskEmail`) and redact the user's home directory prefix (`sanitizePath`).

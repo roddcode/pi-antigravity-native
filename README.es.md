@@ -44,6 +44,7 @@ cuestan lo mismo que una sesión normal de la CLI.
   vista de uso; Pi muestra un indicador con avisos al 20 % y al 0 %. Leerlos no gasta turnos
   del modelo en las versiones de `agy` medidas.
 - **Modelos nuevos sin actualizar.** Los modelos y niveles de razonamiento los informa `agy`.
+- **Búsqueda web opcional para cualquier modelo.** `/agy-native search on` expone una herramienta `google_search` que responde con `search_web` nativo de `agy` mediante la misma cuenta predeterminada. Está desactivada por defecto porque cada llamada consume cuota de Antigravity, y sus resultados son contenido web no confiable que se devuelve con enlaces de fuente.
 - **Varias cuentas.** Cada cuenta adicional tiene su propio proveedor (`agy-<alias>`). La cuota
   solo está disponible para la cuenta predeterminada de Google.
 - **Errores fáciles de reportar.** Los fallos llevan un código estable y `/agy-native doctor`
@@ -59,7 +60,8 @@ Cómo funciona cada parte: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 Las sesiones de subagentes heredan los proveedores `agy/*` de la sesión que los inicia. Conserva
 tu modelo habitual como agente principal y asigna un modelo `agy/*` a los subagentes que
-exploran, escriben tests o revisan.
+exploran, escriben tests o revisan. Los subagentes en proceso omiten el registro de esta
+extensión (`PI_SUBAGENT_CHILD`), así que `google_search` solo lo registra la sesión principal.
 
 ## Comandos
 
@@ -67,6 +69,7 @@ exploran, escriben tests o revisan.
 |---|---|
 | `/agy-native` | Menú de cuentas y ajustes en TUI; resumen de estado en RPC/sin interfaz |
 | `/agy-native setup` | Primera ejecución guiada para la cuenta predeterminada: `agy`, inicio de sesión, modelos y cuota; sin turno de modelo |
+| `/agy-native search [on\|off]` | Activa o desactiva `google_search` (desactivada por defecto; cada búsqueda consume cuota de Antigravity); sin argumento muestra su estado |
 | `/agy-native menu` / `status` / `accounts` | Superposición; estado de proceso, sesiones e inicio de sesión; cuentas, proveedores y correos enmascarados |
 | `/agy-native add <id> [alias]` / `login <id>` | Añadir una cuenta (`agy-<alias>`); iniciar sesión de una cuenta adicional mediante `agy acp --login` |
 | `/agy-native apikey <id>` / `use-agy-login <id>` | Definir o borrar una clave API de Gemini (solo UI interactiva); volver al inicio de sesión de Google de `agy` |
