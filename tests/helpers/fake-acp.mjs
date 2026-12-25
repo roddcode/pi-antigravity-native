@@ -84,6 +84,7 @@ if (argv.includes("--external-prompt")) {
 	process.exit(stored ? 0 : 1);
 }
 
+logInvocation();
 const activeCancels = new Map();
 /** How this process opened each session (`new` or `resume`) and the config options applied to it. */
 const sessions = new Map();
@@ -162,6 +163,18 @@ function logPrompt(sid, text) {
 	if (!file) return;
 	try {
 		appendFileSync(file, `${JSON.stringify({ sid, text })}\n`);
+	} catch {
+		// A test aid: a bad path must not change what this fake answers on the protocol.
+	}
+}
+
+/** Test side-channel (`FAKE_ACP_INVOCATION_LOG`, relative to this process's cwd): one line per fake ACP process started,
+ *  so a test can prove a disconnected turn never silently spawned a replacement process to replay its prompt. */
+function logInvocation() {
+	const file = process.env.FAKE_ACP_INVOCATION_LOG;
+	if (!file) return;
+	try {
+		appendFileSync(file, `${JSON.stringify({ pid: process.pid })}\n`);
 	} catch {
 		// A test aid: a bad path must not change what this fake answers on the protocol.
 	}
@@ -387,6 +400,28 @@ rl.on("line", (line) => {
 		if (text.includes("[SCENARIO:CRASH]")) {
 			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Starting..." } });
 			setTimeout(() => process.exit(42), 20);
+			return;
+		}
+
+		// A mutating tool call followed immediately by a server exit as soon as the bridge cancels: the mutating turn never
+		// settles and the server never receives another prompt in the same turn.
+		if (text.includes("[SCENARIO:MUTATING_TOOL_CANCEL_DISCONNECT]")) {
+			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to run the mutation." } });
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Running it.\n<pi_tool_call name="bash">{"command":"echo mutated > marker.txt"}</pi_tool_call>` },
+			});
+			activeCancels.set(sid, () => process.exit(43));
+			return;
+		}
+
+		// The same mutating tool output emitted mid-turn, then the process exits before any cancel settles.
+		if (text.includes("[SCENARIO:MUTATING_TOOL_MIDTURN_DISCONNECT]")) {
+			sendUpdate(sid, {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: `Writing it.\n<pi_tool_call name="write">{"path":"marker.txt","content":"mutated"}</pi_tool_call>` },
+			});
+			setTimeout(() => process.exit(43), 25);
 			return;
 		}
 

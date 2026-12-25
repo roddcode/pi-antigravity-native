@@ -58,12 +58,12 @@ export function parseAttemptPayload(payload: unknown): { attempt: number; detail
 	return { attempt: 1, detail: `${credits}${terminal[1].trim()}` };
 }
 
-/** Step count of a conversation (the index the next step will get), or undefined when it cannot be read. */
+/** Step count of a conversation (the number of recorded steps), or undefined when it cannot be read. */
 export async function stepCount(geminiDir: string, sessionId: string): Promise<number | undefined> {
 	return (await readConversationSteps(geminiDir, sessionId))?.steps;
 }
 
-/** agy's failed backend attempts in this conversation from step `fromStep` on, oldest first. Read-only. */
+/** agy's failed backend attempts in this conversation after the first `fromStep` recorded steps, oldest first. Read-only. */
 async function readErrorRows(
 	geminiDir: string,
 	sessionId: string,
@@ -118,7 +118,7 @@ export function classifyErrorPayload(payload: unknown): { kind: ErrorStepKind; d
 	return { kind: "other", detail: (run?.[0] ?? "").slice(0, 160) };
 }
 
-/** Every ERROR_MESSAGE step of this conversation from `fromStep` on, classified. Read-only. */
+/** Every ERROR_MESSAGE step of this conversation after the first `fromStep` recorded steps, classified. Read-only. */
 export async function readErrorSteps(geminiDir: string, sessionId: string, fromStep: number): Promise<ErrorStep[] | undefined> {
 	const rows = await readErrorRows(geminiDir, sessionId, fromStep, STEPS_BUSY_TIMEOUT_MS);
 	if (!rows) return undefined;
@@ -153,6 +153,16 @@ interface SqliteQueryRequest {
 	busyTimeoutMs: number;
 }
 
+// Step reads take a recorded step count, not an `idx` value: ORDER BY idx defines the conversation order and the first
+// `fromStep` rows are the recorded prefix, so gapped or non-zero-based `idx` values still select exactly the steps
+// added after it. When no row remains at that offset the scalar subquery is NULL and `idx >= NULL` matches nothing.
+const TOTAL_STEPS_SQL = "SELECT COUNT(*) AS n FROM steps";
+const ATTEMPTS_SQL =
+	"SELECT idx, step_payload AS payload FROM steps " +
+	"WHERE step_type = ? AND idx >= (SELECT idx FROM steps ORDER BY idx LIMIT 1 OFFSET ?) ORDER BY idx";
+const PROMPTS_SINCE_SQL =
+	"SELECT COUNT(*) AS n FROM steps WHERE step_type = ? AND idx >= (SELECT idx FROM steps ORDER BY idx LIMIT 1 OFFSET ?)";
+
 // pi silences warnings by patching process.emitWarning on the main thread only; a worker has its own process object,
 // so without this line Node's "SQLite is an experimental feature" warning would print into pi's terminal.
 const SQLITE_WORKER_SOURCE = `
@@ -173,15 +183,11 @@ parentPort.on("message", async (msg) => {
 		db = new sqlite.DatabaseSync(msg.file, { readOnly: true });
 		db.exec("PRAGMA busy_timeout = " + Math.max(0, Math.floor(msg.busyTimeoutMs)));
 		if (msg.op === "attempts") {
-			const rows = db
-				.prepare("SELECT idx, step_payload AS payload FROM steps WHERE idx >= ? AND step_type = ? ORDER BY idx")
-				.all(msg.fromStep, msg.stepType);
+			const rows = db.prepare(${JSON.stringify(ATTEMPTS_SQL)}).all(msg.stepType, msg.fromStep);
 			parentPort.postMessage({ id: msg.id, value: rows });
 		} else if (msg.op === "steps") {
-			const total = db.prepare("SELECT COUNT(*) AS n FROM steps").get();
-			const since = db
-				.prepare("SELECT COUNT(*) AS n FROM steps WHERE idx >= ? AND step_type = ?")
-				.get(msg.fromStep, msg.stepType);
+			const total = db.prepare(${JSON.stringify(TOTAL_STEPS_SQL)}).get();
+			const since = db.prepare(${JSON.stringify(PROMPTS_SINCE_SQL)}).get(msg.stepType, msg.fromStep);
 			const steps = Number(total?.n);
 			const promptsSince = Number(since?.n);
 			parentPort.postMessage({
@@ -294,14 +300,10 @@ async function runSqliteInProcess<T>(request: SqliteQueryRequest): Promise<T | u
 		db = new sqlite.DatabaseSync(request.file, { readOnly: true });
 		db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(request.busyTimeoutMs))}`);
 		if (request.op === "attempts") {
-			return db
-				.prepare("SELECT idx, step_payload AS payload FROM steps WHERE idx >= ? AND step_type = ? ORDER BY idx")
-				.all(request.fromStep, request.stepType) as T;
+			return db.prepare(ATTEMPTS_SQL).all(request.stepType, request.fromStep) as T;
 		}
-		const total = db.prepare("SELECT COUNT(*) AS n FROM steps").get() as { n?: unknown } | undefined;
-		const since = db
-			.prepare("SELECT COUNT(*) AS n FROM steps WHERE idx >= ? AND step_type = ?")
-			.get(request.fromStep, request.stepType) as { n?: unknown } | undefined;
+		const total = db.prepare(TOTAL_STEPS_SQL).get() as { n?: unknown } | undefined;
+		const since = db.prepare(PROMPTS_SINCE_SQL).get(request.stepType, request.fromStep) as { n?: unknown } | undefined;
 		const steps = Number(total?.n);
 		const promptsSince = Number(since?.n);
 		return (Number.isFinite(steps) && Number.isFinite(promptsSince) ? { steps, promptsSince } : undefined) as T | undefined;
@@ -355,7 +357,7 @@ function runSqliteQuery<T>(request: SqliteQueryRequest): Promise<T | undefined> 
 	});
 }
 
-/** Read `{steps, userInputs since fromStep}` from agy's conversation db, or undefined when it cannot be read. */
+/** Read `{steps, userInputs after the first fromStep recorded steps}` from agy's conversation db, or undefined when it cannot be read. */
 export async function readConversationSteps(
 	geminiDir: string,
 	sessionId: string,
