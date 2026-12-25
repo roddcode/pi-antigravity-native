@@ -19,10 +19,10 @@
 
 <p align="center"><a href="README.md">English</a> · Español</p>
 
-Usa Gemini y Claude desde tu sesión de Google Antigravity dentro de
-[Pi Coding Agent](https://pi.dev) y [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell),
-mediante el servidor oficial `agy acp` de Google. Pi conserva el bucle del agente, las herramientas,
-las aprobaciones, el historial y las extensiones; `agy` es el backend del modelo.
+**Usa Gemini y Claude con tu sesión de Antigravity en [Pi](https://pi.dev) y
+[Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell).** Pi conserva el control del
+agente, las herramientas, las aprobaciones y el historial. Los modelos llegan por `agy acp`, el
+servidor oficial de Google.
 
 ## Instalación
 
@@ -32,7 +32,7 @@ pi install npm:@roddcode/pi-antigravity-native
 gentle-shell install npm:@roddcode/pi-antigravity-native
 ```
 
-Requiere Node.js `>= 22.19.0`, la Antigravity CLI iniciada (`agy >= 1.5.1`) y Pi `>= 1.7.0` o Gentle Shell.
+Requiere Node.js `>= 22.19.0`, la CLI de Antigravity con sesión iniciada (`agy >= 1.5.1`) y Pi `>= 1.7.0` o Gentle Shell.
 No cargues otro puente de Antigravity al mismo tiempo: los IDs de proveedor (`agy/*`) colisionan.
 
 ## Inicio rápido
@@ -42,66 +42,82 @@ No cargues otro puente de Antigravity al mismo tiempo: los IDs de proveedor (`ag
 /model               # elige cualquier modelo agy/*
 ```
 
-Después, escribe tu prompt como siempre. Setup no gasta ningún turno del modelo y, si falta
+Después, escribe tu prompt como siempre. `setup` no gasta ningún turno del modelo y, si falta
 algo, se detiene e indica qué hacer. Las sesiones usan el agente predeterminado de `agy` y
 cuestan lo mismo que una sesión normal de la CLI.
 
-## Qué obtienes
+## Tres formas de usarlo
 
-- **Tus herramientas siguen siendo tuyas.** Pi ejecuta cada llamada con sus propias
-  aprobaciones, tarjetas y hooks. Ningún turno queda abierto mientras corre una herramienta,
-  así que no se aplica el límite de 180 segundos de MCP.
-- **Razonamiento en vivo e imágenes reales.** El razonamiento se pliega como en cualquier otro
-  proveedor de Pi y las capturas pegadas llegan al modelo como imágenes.
-- **La cuota, a la vista.** Gentle Shell muestra los límites de 5 horas y semanal en su propia
-  vista de uso; Pi muestra un indicador con avisos al 20 % y al 0 %. Leerlos no gasta turnos
-  del modelo en las versiones de `agy` medidas.
-- **Modelos nuevos sin actualizar.** Los modelos y niveles de razonamiento los informa `agy`.
-- **Búsqueda web opcional para cualquier modelo.** `/agy-native search on` expone una herramienta `google_search` que responde con `search_web` nativo de `agy` mediante la misma cuenta predeterminada. Está desactivada por defecto porque cada llamada consume cuota de Antigravity, y sus resultados son contenido web no confiable que se devuelve con enlaces de fuente.
-- **Varias cuentas.** Cada cuenta adicional tiene su propio proveedor (`agy-<alias>`). La cuota
-  solo está disponible para la cuenta predeterminada de Google.
-- **Errores fáciles de reportar.** Los fallos llevan un código estable y `/agy-native doctor`
+**Como modelo principal.** Elige un modelo `agy/*` y trabaja como siempre. Pi ejecuta cada
+herramienta con sus propias aprobaciones, tarjetas y hooks. El razonamiento se ve en vivo y las
+capturas que pegues llegan al modelo como imágenes.
+
+**Para tus subagentes.** Mantén tu modelo habitual al mando y asigna un modelo `agy/*` a los
+subagentes que exploran, escriben tests o revisan. Heredan los proveedores de la sesión que los inicia.
+
+**Como búsqueda web para cualquier modelo.** Ejecuta `/agy-native search on` y el modelo que estés
+usando tendrá una herramienta `google_search` que responde con enlaces a las fuentes. Viene
+desactivada: cada búsqueda gasta cuota de Antigravity, unos 26.000 tokens en una búsqueda medida.
+Los subagentes no reciben esta herramienta.
+
+## Por qué este puente
+
+- **La cuota, donde trabajas.** Gentle Shell muestra tus límites de 5 horas y semanal en su propia
+  vista de uso. Pi muestra un indicador y avisa al 20 % y al 0 %.
+- **Las herramientas lentas pueden terminar.** El puente cierra el turno del modelo antes de que Pi
+  ejecute una herramienta, así que el límite de 180 segundos de MCP no corta una suite de tests larga.
+- **Los modelos nuevos aparecen solos.** `agy` informa los modelos y sus niveles de razonamiento.
+- **Tu sesión se queda en `agy`.** La extensión nunca lee, guarda ni transmite tus credenciales OAuth
+  de Google.
+- **Problemas fáciles de reportar.** Los fallos llevan un código estable y `/agy-native doctor`
   genera un informe sin datos sensibles.
-- **Las credenciales se quedan en `agy`.** La extensión nunca lee, guarda ni transmite tus
-  credenciales OAuth de Google. En modo clave API, la clave se guarda en el directorio de esa
-  cuenta y nunca se registra.
-- **Sin dependencias npm en tiempo de ejecución.** La CI prueba Windows, macOS y Linux.
+- **Sin dependencias npm en ejecución.** Los tests corren en Windows, macOS y Linux.
 
-Cómo funciona cada parte: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
-
-## Subagentes en Gemini
-
-Las sesiones de subagentes heredan los proveedores `agy/*` de la sesión que los inicia. Conserva
-tu modelo habitual como agente principal y asigna un modelo `agy/*` a los subagentes que
-exploran, escriben tests o revisan. Los subagentes en proceso omiten el registro de esta
-extensión (`PI_SUBAGENT_CHILD`), así que `google_search` solo lo registra la sesión principal.
+¿Quieres los detalles? Lee [cómo funciona](docs/HOW-IT-WORKS.md) (en inglés).
 
 ## Comandos
 
-| Comando | Propósito |
+| Comando | Qué hace |
 |---|---|
-| `/agy-native` | Menú de cuentas y ajustes en TUI; resumen de estado en RPC/sin interfaz |
-| `/agy-native setup` | Primera ejecución guiada para la cuenta predeterminada: `agy`, inicio de sesión, modelos y cuota; sin turno de modelo |
-| `/agy-native search [on\|off]` | Activa o desactiva `google_search` (desactivada por defecto; cada búsqueda consume cuota de Antigravity); sin argumento muestra su estado |
-| `/agy-native menu` / `status` / `accounts` | Superposición; estado de proceso, sesiones e inicio de sesión; cuentas, proveedores y correos enmascarados |
-| `/agy-native add <id> [alias]` / `login <id>` | Añadir una cuenta (`agy-<alias>`); iniciar sesión de una cuenta adicional mediante `agy acp --login` |
-| `/agy-native apikey <id>` / `use-agy-login <id>` | Definir o borrar una clave API de Gemini (solo UI interactiva); volver al inicio de sesión de Google de `agy` |
-| `/agy-native alias <id> [alias]` / `email <id> [email]` | Definir o borrar el alias (`agy-<alias>`); definir o borrar la cuenta de Google esperada |
-| `/agy-native enable <id>` / `disable <id>` | Registrar una cuenta de nuevo; ocultar sus modelos y detener su proceso |
-| `/agy-native remove <id>` | Olvidar una cuenta (pregunta antes de borrar su inicio de sesión guardado) |
-| `/agy-native check [id]` / `models [id]` | Arrancar una vez y listar modelos (sin cuota); listar los modelos que ofrece una cuenta |
-| `/agy-native reset [id\|all]` | Detener procesos `agy` y limpiar las sesiones en el grupo |
-| `/agy-native doctor [id]` | Informe saneado de handshake, host, compatibilidad, modelos, salud de la fuente de cuota y último error de turno ACP |
-| `/agy-native quota [id]` | Límites de 5 horas y semanal de la cuenta predeterminada desde `agy usage --json` (sin turno) |
-| `/agy-native help` | Mostrar la lista de comandos |
+| `/agy-native setup` | Revisa `agy`, la sesión, los modelos y la cuota sin gastar un turno |
+| `/agy-native quota` | Muestra los límites de 5 horas y semanal |
+| `/agy-native search [on\|off]` | Activa o desactiva `google_search`, o muestra su estado |
+| `/agy-native doctor` | Genera un informe sin datos sensibles para diagnosticar problemas |
+| `/agy-native reset` | Detiene `agy` y limpia las sesiones atascadas |
+| `/agy-native` | Abre el menú de cuentas y ajustes |
+
+<details>
+<summary>Cuentas y el resto de los comandos</summary>
+
+Cada cuenta adicional registra su propio proveedor, `agy-<alias>`. La cuota solo está disponible para
+la cuenta predeterminada de Google. En modo clave API, la clave se guarda en el directorio de esa
+cuenta y nunca se registra.
+
+| Comando | Qué hace |
+|---|---|
+| `/agy-native accounts` | Lista cuentas, proveedores y correos enmascarados |
+| `/agy-native add <id> [alias]` | Agrega una cuenta |
+| `/agy-native login <id>` | Inicia sesión en una cuenta adicional |
+| `/agy-native apikey <id>` | Define o borra una clave API de Gemini, solo en la interfaz interactiva |
+| `/agy-native use-agy-login <id>` | Vuelve a la sesión de Google |
+| `/agy-native alias <id> [alias]` | Define o borra el alias |
+| `/agy-native email <id> [email]` | Define o borra la cuenta de Google esperada |
+| `/agy-native enable <id>` / `disable <id>` | Muestra u oculta los modelos de una cuenta |
+| `/agy-native remove <id>` | Olvida una cuenta y pregunta antes de borrar su sesión guardada |
+| `/agy-native check [id]` / `models [id]` | Inicia una cuenta una vez, o lista sus modelos |
+| `/agy-native status` | Muestra el estado de procesos y sesiones |
+| `/agy-native menu` / `help` | Abre el menú, o lista los comandos |
+
+`doctor`, `quota` y `reset` también aceptan el ID de una cuenta.
+
+</details>
 
 ## Compatibilidad
 
-Probado en CI en Windows, Linux y macOS con Node 22 y 24. La evidencia en vivo incluye
-`agy` `1.6.1` y `1.6.4`, Pi `1.10.0`, Gentle Shell CLI `5.3.0` y Gentle Shell GPUI `0.1.37`.
-La matriz empírica completa, las mediciones de caché, el registro de sincronización con fuentes
-upstream y los límites restantes están en [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md); los
-detalles de integración están en [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+La CI prueba Windows, Linux y macOS con Node 22 y 24. Las pruebas en vivo se hicieron hasta ahora en
+Windows 11, con `agy` `1.6.1` y `1.6.4`, Pi `1.10.0` y Gentle Shell. El
+[registro de compatibilidad](docs/COMPATIBILITY.md) (en inglés) detalla qué se probó en cada versión y
+qué falta.
 
 ## Solución de problemas
 
@@ -118,18 +134,15 @@ detalles de integración están en [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
   El puente informa de la consulta fallida y no muestra cifras; verifica la cuenta primero
   en la Antigravity CLI.
 - **Sesión atascada tras un turno interrumpido:** `/agy-native reset` (o `reset all`)
-  termina los procesos `agy` en segundo plano y limpia las sesiones en el grupo.
+  termina los procesos `agy` en segundo plano y limpia las sesiones abiertas.
 
 ## Términos del servicio
 
-Sin afiliación ni respaldo de Google. Este proyecto usa la CLI oficial `agy` y su propio
-servidor `acp` con la sesión existente del usuario; no llama directamente a los puntos de
-conexión OAuth de consumo de Antigravity. La sección 6 de los Términos de servicio
-adicionales de Google Antigravity restringe que software, herramientas o arneses de
-terceros accedan a los puntos de conexión OAuth de consumo de Antigravity, y Google ha
-suspendido cuentas de consumo por infracciones. Usa esta extensión solo con cuentas y
-servicios para los que tengas autorización, y revisa los términos oficiales antes de
-confiar en ella en un entorno gestionado o empresarial.
+Este proyecto no está afiliado a Google ni cuenta con su respaldo. Ejecuta la CLI oficial `agy` con tu
+sesión existente y no llama a los servicios OAuth de Antigravity. La sección 6 de los
+[términos adicionales de Antigravity](https://antigravity.google/terms) trata el uso con software de
+terceros, y las infracciones pueden causar la suspensión del acceso a Antigravity. Léelos y usa solo
+cuentas para las que tengas autorización.
 
 ## Documentación
 
