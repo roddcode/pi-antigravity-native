@@ -179,26 +179,21 @@ parentPort.on("message", async (msg) => {
 		return;
 	}
 	let db;
+	let value;
 	try {
 		db = new sqlite.DatabaseSync(msg.file, { readOnly: true });
 		db.exec("PRAGMA busy_timeout = " + Math.max(0, Math.floor(msg.busyTimeoutMs)));
 		if (msg.op === "attempts") {
-			const rows = db.prepare(${JSON.stringify(ATTEMPTS_SQL)}).all(msg.stepType, msg.fromStep);
-			parentPort.postMessage({ id: msg.id, value: rows });
+			value = db.prepare(${JSON.stringify(ATTEMPTS_SQL)}).all(msg.stepType, msg.fromStep);
 		} else if (msg.op === "steps") {
 			const total = db.prepare(${JSON.stringify(TOTAL_STEPS_SQL)}).get();
 			const since = db.prepare(${JSON.stringify(PROMPTS_SINCE_SQL)}).get(msg.stepType, msg.fromStep);
 			const steps = Number(total?.n);
 			const promptsSince = Number(since?.n);
-			parentPort.postMessage({
-				id: msg.id,
-				value: Number.isFinite(steps) && Number.isFinite(promptsSince) ? { steps, promptsSince } : undefined,
-			});
-		} else {
-			parentPort.postMessage({ id: msg.id, value: undefined });
+			value = Number.isFinite(steps) && Number.isFinite(promptsSince) ? { steps, promptsSince } : undefined;
 		}
 	} catch {
-		parentPort.postMessage({ id: msg.id, value: undefined });
+		value = undefined;
 	} finally {
 		try {
 			db?.close();
@@ -206,6 +201,8 @@ parentPort.on("message", async (msg) => {
 			// already read
 		}
 	}
+	// Post only after the read-only handle is closed so Windows callers never race unlink/cleanup with EBUSY.
+	parentPort.postMessage({ id: msg.id, value });
 });
 `;
 
