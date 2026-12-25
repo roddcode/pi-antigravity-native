@@ -2,6 +2,18 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.3.1] - 2026-12-25
+
+### Fixed
+- **Leading-slash prompts stay in the data plane (`67090b8`):** prompts matching `/^\s*\//` route as native ACP `embeddedContext` `text/plain` resource blocks (`pi://user-message.txt`) with unchanged user bytes (no zero-width characters, escaping or prefixes), keeping them in the data plane on `agy 1.6.4` cold and warm turns. When `embeddedContext` is false, prompts fall back to `text` blocks and `agy`'s own slash-command dispatch remains outside the bridge's control.
+- **Doctor diagnostics (`560c872`):** `/agy-native doctor` reports live `gentle-pi:usage-source/v1` registration health (`hydrated`, `activeSources`) and the sanitized last ACP turn error via `SessionPool.status()`.
+- **Conversation store and disconnect resilience (`a89b25f`):** `checkConversation` and step queries use `ORDER BY idx LIMIT 1 OFFSET ?` ordinal boundaries for non-dense SQLite `idx`; a dedicated fake-ACP integration test pins post-mutation disconnect with zero prompt replay.
+
+### Tests
+- **Compatibility and live verification (`806c664` + `67090b8`):** `agy 1.6.4` was verified on Windows 11 x64, not a universal guarantee across future versions. The drift probe exited 0 and was identical to `agy-1.6.1.json`; live qualification passed 9/9 on `67090b8` (120.0s) and on `806c664` (77.6s); warm `/usage` was verified through resource routing (`in=2,166`, `cacheRead=10,376`, `out=136`, not intercepted).
+- **Controlled prompt-caching benchmark on `agy 1.6.4` (`gemini-4-neon`, 178,084-character corpus, Windows 11 x64):** cold turn `in=69,418`, `cacheRead=66,886` (`replayParts=2`); warm continuation `in=2,153`, `cacheRead=67,371` (~96.9% cached); warm `toolUse`/`toolResult` `in=2,150/2,153`, `cacheRead=67,475/67,576`; short ~12.5k warm continuation `in=2,182`, `cacheRead=10,358` (~82.6% cached). This benchmark measures uncached input tokens reported by `agy`; it does not promise total cost or latency reductions, attributes caching to the upstream provider while confirming adapter serialization preserves it, and keeps `session/fork` (first forked turn served uncached: `in=69,612`, `cacheRead=0`) and `session/resume` (continuity verified in live qualification, cache across restart not separately isolated) distinct.
+- **Deterministic and packaging checks:** `pnpm exec tsc --noEmit` exited 0; `node --test tests/*.test.ts` reported 165 tests (156 pass, 0 fail, 9 live skipped); `node compat/probe-cli.ts` exited 0 identical to `agy-1.6.1.json`; `npm pack --dry-run --json` listed 65 entries with no `tests/`, `odd/`, `.env`, credentials or local artifacts; editorial checks reported 0 errors.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

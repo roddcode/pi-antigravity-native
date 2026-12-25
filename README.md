@@ -64,15 +64,15 @@ Sessions run with `agy`'s default agent (`agentScript=false`), so they cost what
 
 | Environment | Status |
 |---|---|
-| Antigravity CLI (`agy acp`) | Tested on `1.6.1`, baseline committed (`compat/baselines/agy-1.6.1.json`): 23 session models including Gemini Helium levels, 3 auth methods, `sessionCapabilities.fork/resume/load/list/close`, `_meta.antigravity.turnUsage`. Probe reports identical |
+| Antigravity CLI (`agy acp`) | Tested on `1.6.1` (baseline committed, `compat/baselines/agy-1.6.1.json`) and `1.6.4` (2026-12-24, Windows 11 x64; `node compat/probe-cli.ts` exit 0, identical to the `1.6.1` baseline): 23 session models including Gemini Helium levels, 3 auth methods, `sessionCapabilities.fork/resume/load/list/close`, `_meta.antigravity.turnUsage` |
 | Gentle Shell (CLI and GPUI Desktop) | CLI `5.3.0` and Gentle Shell GPUI `0.1.37` passed host smoke with the published `0.3.0` tarball (2026-12-20, Windows 11, `agy 1.6.1`; Herdr `0.1.21` and Gentle Shell Desktop assets installed on the host): `agy-native` registration, eight discovered agy models including Gemini Helium, model/thinking selection (`gemini-4-neon` low and `gemini-helium` high), live `read` tool, streaming, agy quota source, continuity and abort. A separate Herdr-layout UI session was not run; the last full authenticated Herdr session was `0.1.0` |
-| Published npm package | `@roddcode/pi-antigravity-native@0.3.0` is `latest` on npm; registry `dist.shasum` and `dist.integrity` match the candidate tarball, and an isolated Pi install from npm exposed `agy-native` and discovered eight models including Gemini Helium (2026-12-20) |
+| Published npm package | `@roddcode/pi-antigravity-native@0.3.0` on npm (2026-12-20): registry `dist.shasum` and `dist.integrity` matched the candidate tarball, and an isolated Pi install from npm exposed `agy-native` and discovered eight models including Gemini Helium. `0.3.1` release metadata is prepared in this repository; publication evidence is recorded in `docs/COMPATIBILITY.md` after publish |
 | Pi Coding Agent (`>= 1.7.0`) | Standalone Pi `1.10.0` passed an isolated unpacked-tarball host smoke (2026-12-20, Windows 11, `agy 1.6.1`, RPC): registration, eight discovered models including Gemini Helium, thinking selection, live `read` tool, streaming, continuity and abort. The last authenticated interactive host session was `0.1.0` on `1.7.0` |
 | OS and Node | Windows, Ubuntu and macOS in CI on Node 22 and 24 |
 | `agy usage --json` | Measured free on `1.5.26` and `1.6.1` (`num_turns: 0`, `total_tokens: 0`) |
-| Live qualification suite | Nine cases, `PI_AGY_QUALIFY=1`: 9/9 passed on `agy 1.6.1` (2026-12-20, 85.8 s, Windows 11, published 0.3.0 runtime tree) |
+| Live qualification suite | Nine cases, `PI_AGY_QUALIFY=1`: 9/9 passed on `agy 1.6.4` (2026-12-24/25, 120.0 s on `67090b8` and 77.6 s on `806c664`, Windows 11 x64) and on `agy 1.6.1` (2026-12-20, 85.8 s, Windows 11, published 0.3.0 runtime tree) |
 
-Full empirical matrix, including which rows are live and which are simulated: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). The published 0.3.0 package README predates the GPUI host smoke; npm artifacts are immutable, so this repository carries the corrected evidence and the next release will ship it.
+Full empirical matrix, including which rows are live and which are simulated: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). The published 0.3.0 package README predates the GPUI host smoke; npm artifacts are immutable, so this repository and the `0.3.1` documentation carry the corrected evidence.
 
 ## Troubleshooting
 
