@@ -60,14 +60,33 @@ sign-in account. On the versions measured so far (`1.5.25`, `1.5.26`, `1.6.1`
 and `1.6.4`), it runs no turn and reports the default Google account's 5-hour
 and weekly windows, answering even while the quota is exhausted. Gentle Shell
 shows them through `gentle-pi:usage-source/v1`; standalone Pi gets a status chip
-and warnings at 20% and 0%. `/usage` over ACP returns human-readable text, so it
-is not parsed.
+and warnings at 20% and 0%.
 
-An extra account or an explicit API-key account reports quota as unavailable,
-because `agy usage` cannot address it, and one account's quota is never shown
-under another account's name. In API-key mode the key you configure is stored
+`agy usage` cannot read another account, so an extra Google account is asked
+through its own `agy acp` process with `/usage`. On `agy 1.6.4` that answer took
+half a second and spent no tokens. Its percentages are rounded. Some older `agy`
+versions reportedly passed `/usage` to the model, so the bridge sends it only
+when that `agy` announces the command, and discards an answer that spent tokens.
+
+An API-key account has no subscription quota. One account's quota is never shown
+under another account's name, and the bridge never switches accounts. In API-key mode the key you configure is stored
 in that account's own directory and is never logged. The extension never reads,
 stores or forwards the Google OAuth credentials of your sign-in.
+
+## Images
+
+`/agy-native images on` adds a `generate_image` tool to whichever model is active. A call works like this:
+
+1. Pi checks the prompt, the reference images and the output path before `agy` starts.
+2. The bridge opens a one-shot session on the default account and asks for `agy`'s `image-generator` subagent, one attempt.
+3. `agy` saves the image in its private folder for that session. The bridge finds it there, checks its bytes and copies
+   it into the project.
+4. The active model receives the image and its path. An image over 3.5 MB is saved but not attached.
+
+Reference images are copied to a temporary private folder that is deleted afterwards. The bridge still rejects every
+permission request: the image model reads references by itself, so no file access has to be approved.
+
+The JPEG files produced in testing carried C2PA metadata, which identifies them as generated.
 
 ## First run and startup model
 

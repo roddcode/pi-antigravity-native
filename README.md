@@ -49,7 +49,7 @@ charges for a normal session.
 
 *A real Gentle Shell session with `gemini-4-neon`, sped up and with pauses trimmed.*
 
-## Three ways to use it
+## Four ways to use it
 
 **As your main model.** Pick an `agy/*` model and work as usual. Pi runs every tool call with its
 own approvals, cards and hooks. Thinking streams live and pasted screenshots reach the model as images.
@@ -61,10 +61,22 @@ that explore, write tests or review. They inherit the providers of the session t
 a `google_search` tool that answers with source links. It is off by default: each search spends
 Antigravity quota, about 26,000 tokens in one measured search. Subagents do not get this tool.
 
+**As an image maker for any model.** Run `/agy-native images on` and ask for an image, or for a change to
+one you already have. Antigravity's Nano Banana makes it, the file is saved in your project and your model
+sees the result. It never overwrites a file.
+
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="600" alt="Two generated fox icons with the same drawing: the original in orange and the edited one in blue">
+
+*Left: "App icon of a friendly orange fox head". Right: "Make the fox blue and keep everything else identical".
+Each took about 40 seconds.*
+
+This tool is also off by default. Antigravity limits images separately, does not publish that limit, and
+sometimes has no free capacity; the tool tells you which of the two happened.
+
 ## Why this bridge
 
 - **Quota where you work.** Gentle Shell shows your 5-hour and weekly limits in its own usage view.
-  Pi shows a status chip and warns at 20% and 0%.
+  Pi shows a status chip and warns at 20% and 0%. Each Google account shows its own numbers.
 - **Long tools can finish.** The bridge ends the model turn before Pi runs a tool, so a long test
   suite is not cut off by MCP's 180-second limit.
 - **Several tools at once.** Models can read files or start subagents in parallel. Reading four files
@@ -85,8 +97,9 @@ Want the details? Read [how it works](docs/HOW-IT-WORKS.md).
 | Command | What it does |
 |---|---|
 | `/agy-native setup` | Checks `agy`, sign-in, models and quota without a model turn |
-| `/agy-native quota` | Shows the 5-hour and weekly limits |
+| `/agy-native quota [id\|all]` | Shows the 5-hour and weekly limits of one account or all of them |
 | `/agy-native search [on\|off]` | Turns `google_search` on or off, or shows its state |
+| `/agy-native images [on\|off]` | Turns `generate_image` on or off, or shows its state |
 | `/agy-native doctor` | Prints a sanitized report for diagnosing problems |
 | `/agy-native reset` | Stops `agy` and clears stuck sessions |
 | `/agy-native` | Opens the accounts and settings menu |
@@ -94,8 +107,9 @@ Want the details? Read [how it works](docs/HOW-IT-WORKS.md).
 <details>
 <summary>Accounts and every other command</summary>
 
-Each extra account registers its own provider, `agy-<alias>`. Quota is available for the default
-Google account only. In API-key mode, the key is stored in that account's own directory and never logged.
+Each extra account registers its own provider, `agy-<alias>`, and reports its own quota. The bridge never
+switches accounts for you. An API-key account has no subscription quota; its key is stored in that
+account's own directory and never logged.
 
 | Command | What it does |
 |---|---|
@@ -126,9 +140,8 @@ lists what was tested on each version and what is still pending.
 
 - **`agy` not found or not signed in:** confirm `agy --version` works, sign in with `agy`, and rerun `/agy-native doctor`.
 - **Duplicate or conflicting `agy/*` models:** uninstall any other Antigravity bridge before loading this package.
-- **HTTP 429 or quota exhausted:** `/agy-native quota` reads the default account's
-  5-hour and weekly buckets for Gemini versus Claude/GPT through `agy usage --json`,
-  including the reset `agy` announced. Wait for that reset; a second account is a
+- **HTTP 429 or quota exhausted:** `/agy-native quota` shows the 5-hour and
+  weekly limits for Gemini and for Claude/GPT, with the reset time `agy` announced. Wait for that reset; a second account is a
   separate decision, not a fix for the limit.
 - **`Antigravity rejected this model route. Nothing was sent to agy.`:** a model whose
   provider or API does not belong to that Antigravity account was refused before anything

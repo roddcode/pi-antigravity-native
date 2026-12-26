@@ -2,6 +2,16 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.6.0] - Unreleased
+
+### Added
+- **Optional `generate_image` tool:** `/agy-native images on` lets any active model create or edit an image with Antigravity's own `image-generator` subagent. It accepts an aspect ratio, up to three reference images and an output path. The file is saved inside the project (`generated-images/` by default), never overwrites another one, and is returned to the model. Each call asks for one attempt. `PI_AGY_IMAGE_TIMEOUT_SEC` sets the time limit (180 by default).
+- **Quota for every Google account:** an extra account now reports its own 5-hour and weekly limits in `/agy-native quota <id>`, the status chip, the low-quota warnings and Gentle Shell. The bridge asks that account's own `agy` with `/usage`, which spends no model turn, and sends it only when `agy` announces the command. `/agy-native quota all` lists every account.
+
+### Notes
+- Antigravity limits images separately from chat and does not report that limit. The tool distinguishes a spent limit from a server without free capacity.
+- API-key accounts still have no subscription quota, and the bridge never switches accounts by itself.
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

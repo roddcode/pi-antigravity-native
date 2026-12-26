@@ -50,7 +50,7 @@ cuestan lo mismo que una sesión normal de la CLI.
 
 *Sesión real de Gentle Shell con `gemini-4-neon`, acelerada y con las pausas recortadas.*
 
-## Tres formas de usarlo
+## Cuatro formas de usarlo
 
 **Como modelo principal.** Elige un modelo `agy/*` y trabaja como siempre. Pi ejecuta cada
 herramienta con sus propias aprobaciones, tarjetas y hooks. El razonamiento se ve en vivo y las
@@ -64,10 +64,23 @@ usando tendrá una herramienta `google_search` que responde con enlaces a las fu
 desactivada: cada búsqueda gasta cuota de Antigravity, unos 26.000 tokens en una búsqueda medida.
 Los subagentes no reciben esta herramienta.
 
+**Para crear imágenes con cualquier modelo.** Ejecuta `/agy-native images on` y pide una imagen, o un cambio
+sobre una que ya tengas. La crea Nano Banana, de Antigravity; el archivo queda en tu proyecto y tu modelo ve
+el resultado. Nunca sobrescribe un archivo.
+
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="600" alt="Dos íconos de zorro generados con el mismo dibujo: el original naranja y el editado azul">
+
+*Izquierda: ícono de un zorro naranja. Derecha: «haz el zorro azul y conserva lo demás igual». Cada una
+tardó unos 40 segundos.*
+
+También viene desactivada. Antigravity limita las imágenes por separado, no publica ese límite y a veces no
+tiene capacidad libre; la herramienta te dice cuál de las dos cosas pasó.
+
 ## Por qué este puente
 
 - **La cuota, donde trabajas.** Gentle Shell muestra tus límites de 5 horas y semanal en su propia
-  vista de uso. Pi muestra un indicador y avisa al 20 % y al 0 %.
+  vista de uso. Pi muestra un indicador y avisa al 20 % y al 0 %. Cada cuenta de
+  Google muestra sus propios números.
 - **Las herramientas lentas pueden terminar.** El puente cierra el turno del modelo antes de que Pi
   ejecute una herramienta, así que el límite de 180 segundos de MCP no corta una suite de tests larga.
 - **Varias herramientas a la vez.** Los modelos pueden leer archivos o iniciar subagentes en paralelo.
@@ -88,8 +101,9 @@ Los subagentes no reciben esta herramienta.
 | Comando | Qué hace |
 |---|---|
 | `/agy-native setup` | Revisa `agy`, la sesión, los modelos y la cuota sin gastar un turno |
-| `/agy-native quota` | Muestra los límites de 5 horas y semanal |
+| `/agy-native quota [id\|all]` | Muestra los límites de 5 horas y semanal de una cuenta o de todas |
 | `/agy-native search [on\|off]` | Activa o desactiva `google_search`, o muestra su estado |
+| `/agy-native images [on\|off]` | Activa o desactiva `generate_image`, o muestra su estado |
 | `/agy-native doctor` | Genera un informe sin datos sensibles para diagnosticar problemas |
 | `/agy-native reset` | Detiene `agy` y limpia las sesiones atascadas |
 | `/agy-native` | Abre el menú de cuentas y ajustes |
@@ -97,9 +111,9 @@ Los subagentes no reciben esta herramienta.
 <details>
 <summary>Cuentas y el resto de los comandos</summary>
 
-Cada cuenta adicional registra su propio proveedor, `agy-<alias>`. La cuota solo está disponible para
-la cuenta predeterminada de Google. En modo clave API, la clave se guarda en el directorio de esa
-cuenta y nunca se registra.
+Cada cuenta adicional registra su propio proveedor, `agy-<alias>`, e informa su propia cuota. El puente
+nunca cambia de cuenta por ti. Una cuenta con clave API no tiene cuota de suscripción; su clave se guarda
+en el directorio de esa cuenta y nunca se registra.
 
 | Comando | Qué hace |
 |---|---|
@@ -131,9 +145,8 @@ qué falta.
 
 - **`agy` no encontrado o sin sesión iniciada:** confirma que `agy --version` funciona, inicia sesión con `agy` y vuelve a ejecutar `/agy-native doctor`.
 - **Modelos `agy/*` duplicados o en conflicto:** desinstala cualquier otro puente de Antigravity antes de cargar este paquete.
-- **HTTP 429 o cuota agotada:** `/agy-native quota` lee los bloques de 5 horas y semanal
-  de la cuenta predeterminada para Gemini frente a Claude/GPT mediante `agy usage --json`,
-  incluido el reinicio anunciado por `agy`. Espera ese reinicio; una segunda cuenta es una
+- **HTTP 429 o cuota agotada:** `/agy-native quota` muestra los límites de 5 horas y
+  semanal de Gemini y de Claude/GPT, con la hora de reinicio que anunció `agy`. Espera ese reinicio; una segunda cuenta es una
   decisión aparte, no una solución para el límite.
 - **`Antigravity rejected this model route. Nothing was sent to agy.`:** un modelo cuyo
   proveedor o API no pertenece a esa cuenta de Antigravity se rechazó antes de ejecutar nada.
