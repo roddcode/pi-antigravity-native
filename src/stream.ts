@@ -1088,7 +1088,7 @@ async function runTurn(
 		const wait = Math.max(settleMs, runtime.config.parallelMs);
 		if (translator.callsClosed || (wait <= 0 && !translator.callPending)) return requestCancel("tool");
 		if (settleTimer) clearTimeout(settleTimer);
-		settleTimer = setTimeout(() => (translator.callPending ? waitForMoreCalls() : requestCancel("tool")), Math.max(wait, 1));
+		settleTimer = setTimeout(() => (translator.callPending ? waitForMoreCalls() : requestCancel("tool")), Math.max(wait, 50)); // an open block is re-checked, never polled in a tight loop
 		settleTimer.unref();
 	};
 	const totalMs = remainingMs ?? (options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 0);

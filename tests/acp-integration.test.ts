@@ -1644,7 +1644,7 @@ test("ACP compaction: agy's own threshold is raised by default, and the user's s
 				const log = await readFile(path.join(home, "work", "invocations.log"), "utf8");
 				value = JSON.parse(log.trim().split("\n")[0]!).autoCompact;
 			},
-			{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_INVOCATION_LOG: "invocations.log", ...poolEnv } } },
+			{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: undefined, FAKE_ACP_INVOCATION_LOG: "invocations.log", ...poolEnv } } },
 			env,
 		);
 		return value;

@@ -2,10 +2,10 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
-## [0.5.0] - 2026-12-25
+## [0.5.0] - 2026-12-26
 
 ### Added
-- **Parallel tool calls:** a model can ask for several independent tools in one reply, and Pi receives them all. Before, every reply was limited to one call. Reading four files with `claude-sonnet-5-5` went from five turns and 9.1 s to two turns and 4.2 s in one measured run. `PI_AGY_PARALLEL_MS` (250 by default) sets how long the bridge waits for another call.
+- **Parallel tool calls:** a model can ask for several independent tools in one reply, and Pi receives them all. Before, every reply was limited to one call. Reading four files with `claude-sonnet-5-5` went from five turns and 9.1 s to two turns and 4.2 s in one measured run. `PI_AGY_PARALLEL_MS` (250 by default) sets how long the bridge waits for another call. To cancel at the first call as in 0.4.0, set both `PI_AGY_PARALLEL_MS` and `PI_AGY_SETTLE_MS` to 0.
 
 ### Fixed
 - **Conversations summarized by `agy`:** `agy` could replace part of a conversation with its own summary while Pi still held the full history. The bridge now raises `agy`'s threshold to 95% of the context window so Pi compacts first, and replays Pi's history if `agy` still summarizes a continued session. `PI_AGY_AUTO_COMPACT` changes the threshold, `off` keeps `agy`'s default, and an existing `AGY_CLI_AUTO_COMPACT_OVERRIDE` wins.
