@@ -45,6 +45,10 @@ Then prompt as usual. Setup spends no model turn and, if something is missing, s
 and tells you what to do next. Sessions use `agy`'s default agent and cost what the CLI
 charges for a normal session.
 
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.gif" width="994" alt="Gentle Shell session: setup passes, then Gemini runs the tests, fixes the bug and runs them again while the quota updates in the status bar">
+
+*A real Gentle Shell session with `gemini-4-neon`, sped up and with pauses trimmed.*
+
 ## Three ways to use it
 
 **As your main model.** Pick an `agy/*` model and work as usual. Pi runs every tool call with its

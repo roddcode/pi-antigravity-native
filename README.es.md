@@ -46,6 +46,10 @@ Después, escribe tu prompt como siempre. `setup` no gasta ningún turno del mod
 algo, se detiene e indica qué hacer. Las sesiones usan el agente predeterminado de `agy` y
 cuestan lo mismo que una sesión normal de la CLI.
 
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.gif" width="994" alt="Sesión de Gentle Shell: setup pasa y Gemini ejecuta los tests, corrige el error y los vuelve a ejecutar mientras la cuota se actualiza en la barra de estado">
+
+*Sesión real de Gentle Shell con `gemini-4-neon`, acelerada y con las pausas recortadas.*
+
 ## Tres formas de usarlo
 
 **Como modelo principal.** Elige un modelo `agy/*` y trabaja como siempre. Pi ejecuta cada
