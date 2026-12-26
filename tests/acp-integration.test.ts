@@ -1579,8 +1579,8 @@ test("ACP parallel tools: native calls of one reply all reach Pi once, and the r
 		const message = await turn(runtime, "SUBAGENT");
 		assert.deepEqual(message.content.map((block) => (block.type === "toolCall" ? block.name : block.type)), ["Agent"]);
 		assert.equal(message.rawStopReason, "cancelled", "agy runs this one without asking, so it is stopped at once");
-		assert.ok(Date.now() - started < 1_500);
-	});
+		assert.ok(Date.now() - started < 10_000, "far below the 20 s a first turn could wait here");
+	}, {}, { PI_AGY_SETTLE_MS: "20000" });
 });
 
 test("ACP parallel tools: every call of one reply reaches Pi, and their results continue the same session", async () => {
@@ -1611,7 +1611,7 @@ test("ACP parallel tools: every call of one reply reaches Pi, and their results 
 				assert.ok(!wire.includes("SCENARIO:PARALLEL"), "history is not sent again");
 			},
 			{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
-			{ PI_AGY_PARALLEL_MS: "60", PI_AGY_SETTLE_MS: "60" },
+			{ PI_AGY_PARALLEL_MS: "800", PI_AGY_SETTLE_MS: "800" },
 		);
 	}
 });
@@ -1639,7 +1639,7 @@ test("ACP parallel tools: a turn agy leaves open after its calls is cancelled af
 			const { calls, message } = await parallelTurn(runtime, "HANGS");
 			assert.equal(calls.length, 2);
 			assert.equal(message.rawStopReason, "cancelled");
-			assert.ok(Date.now() - started < 1_500);
+			assert.ok(Date.now() - started < 15_000);
 		},
 		{},
 		{ PI_AGY_PARALLEL_MS: "80", PI_AGY_SETTLE_MS: "80" },

@@ -771,7 +771,7 @@ rl.on("line", (line) => {
 					if (done) return;
 					say(part);
 					// Slower than the window between calls, so an open block has to keep the turn alive.
-					await pause(parallelMode === "CHUNKED" && part !== parts[1] ? 120 : 5);
+					await pause(parallelMode === "CHUNKED" && part !== parts[1] ? 1_100 : 5);
 				}
 				if (parallelMode !== "HANGS") end("end_turn");
 			})();

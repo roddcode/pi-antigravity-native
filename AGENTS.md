@@ -20,6 +20,7 @@ Be the best way to use Antigravity models in Pi and Gentle Shell. Decide with th
 ```sh
 pnpm install                  # install devDependencies (zero runtime deps)
 pnpm exec tsc --noEmit              # strict TypeScript check
+node scripts/preflight.mjs    # REQUIRED before every push: both Node versions, then the process tests on a busy machine
 node --test tests/*.test.ts   # unit, concurrency, and fake-ACP integration tests
 PI_AGY_QUALIFY=1 node --test tests/live-qualification.test.ts   # opt-in, real signed-in agy, spends quota
 node compat/probe-cli.ts      # free live drift probe against installed `agy` (0 tokens)
@@ -34,6 +35,16 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 - **Nothing parked:** Tool calls must end the active ACP turn and return `stopReason: "toolUse"` to Pi: by cancelling it, or on a session with no completed turn, by letting `agy` end it within `PI_AGY_SETTLE_MS` so the prompt gets cached. Never hold open HTTP/RPC requests waiting for Pi tool execution.
 - **No credential access:** Never read, log, or forward OAuth tokens; strip `GEMINI_API_KEY` / `GOOGLE_API_KEY` from spawned `agy` environments unless an account is explicitly in `api-key` mode.
 - **Windows first-class:** All tests and process cleanup (`src/acp/process-tree.ts`, `src/atomic-write.ts`, `src/conversation-lock.ts`) must pass natively on Windows without POSIX-only shell assumptions.
+
+## Tests that CI will not break
+
+0.6.0 failed CI twice with a green local suite. Both causes are now checked by `scripts/preflight.mjs`; do not push without it, and do not rerun CI hoping for a pass.
+
+- **Test on Node 22 and Node 24.** A test that awaits something only an `unref()` timer will end is *cancelled* on Node 22, and a cancelled test fails CI while `fail` says 0. Keep a handle alive in the test.
+- **Never read another process's log once.** The caller is answered before the fake `agy` writes what it received. Wait for the line.
+- **A time limit under test must not include starting a process.** Warm the pool first, and allow seconds, not milliseconds.
+- **Upper bounds are only for stuck tests:** use 10 to 30 s. CI machines are several times slower than a laptop.
+- **When CI fails, read the job log first** (`gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs`), reproduce it here, then fix every test with the same pattern.
 
 ## Mandatory gates by change type
 
@@ -62,6 +73,6 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 ## Definition of Done
 
 1. `pnpm exec tsc --noEmit` exits 0.
-2. `node --test tests/*.test.ts` passes with 0 failures on Windows.
+2. `node scripts/preflight.mjs` passes on Windows (Node 22 and 24, and under load).
 3. No unverified claims added to `README.md` or `docs/COMPATIBILITY.md`. User-visible changes update `README.md` and `README.es.md` together.
 4. Any new invariant has a deterministic test or is explicitly marked `GAP` in `ARCHITECTURE.md`.

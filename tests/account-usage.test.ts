@@ -85,7 +85,7 @@ async function waitForLine(
 	file: string,
 	predicate: (entry: Record<string, any>) => boolean,
 	what: string,
-	timeoutMs = 5_000,
+	timeoutMs = 30_000, // only a limit for a stuck test: a busy CI machine is slow, not broken
 ): Promise<Record<string, any>> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
@@ -217,7 +217,7 @@ test("parseUsageMarkdown: honors numeric offsets and UTC/GMT, treats other abbre
 test("fetchAccountUsage: announces usage before sending /usage and parses the zero-turn answer", async () => {
 	await withRuntime(
 		async (runtime, info) => {
-			const report = await withDeadline(fetchAccountUsage(runtime), 10_000, "account usage");
+			const report = await withDeadline(fetchAccountUsage(runtime), 30_000, "account usage");
 			assert.equal(report.source, "reported");
 			assert.equal(report.groups[0]!.buckets[0]!.remainingFraction, 0.16);
 			assert.equal(report.groups[0]!.buckets[0]!.resetTime, "2026-12-28T18:28:00Z");
@@ -270,7 +270,7 @@ test("fetchAccountUsage: a model-turn answer carrying usage tokens is refused in
 	await withRuntime(
 		async (runtime, info) => {
 			await assert.rejects(
-				withDeadline(fetchAccountUsage(runtime), 10_000, "account usage model turn"),
+				withDeadline(fetchAccountUsage(runtime), 30_000, "account usage model turn"),
 				/model turn|totalTokens/i,
 			);
 			const prompts = await readJsonLines(info.promptLog);
@@ -284,14 +284,11 @@ test("fetchAccountUsage: a model-turn answer carrying usage tokens is refused in
 test("fetchAccountUsage: any tool call cancels the turn and throws", async () => {
 	await withRuntime(
 		async (runtime, info) => {
-			await assert.rejects(withDeadline(fetchAccountUsage(runtime), 10_000, "account usage tool call"), /tool|run_command/i);
+			await assert.rejects(withDeadline(fetchAccountUsage(runtime), 30_000, "account usage tool call"), /tool|run_command/i);
 			const prompt = await waitForLine(info.promptLog, (entry) => entry.event === "prompt", "usage prompt");
 			assert.equal(prompt.text, "/usage");
-			const events = await readJsonLines(info.eventLog);
-			assert.ok(
-				events.some((event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId),
-				"the tool-call turn was cancelled",
-			);
+			// The caller is told at once; agy writes its own record of the cancel a moment later.
+			await waitForLine(info.eventLog, (event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId, "tool-call cancel");
 		},
 		{ default: { mode: "tool_call" } },
 	);
@@ -305,10 +302,9 @@ test("fetchAccountUsage: abort cancels the ACP turn promptly", async () => {
 			const prompt = await waitForLine(info.promptLog, (entry) => entry.event === "prompt", "usage abort prompt");
 			const started = Date.now();
 			controller.abort();
-			await assert.rejects(withDeadline(work, 3_000, "aborted account usage"), /abort/i);
-			assert.ok(Date.now() - started < 2_000, "abort settles promptly");
-			const events = await readJsonLines(info.eventLog);
-			assert.ok(events.some((event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId));
+			await assert.rejects(withDeadline(work, 15_000, "aborted account usage"), /abort/i);
+			assert.ok(Date.now() - started < 10_000, "abort settles promptly");
+			await waitForLine(info.eventLog, (event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId, "cancel");
 		},
 		{ default: { mode: "hang" } },
 	);
@@ -317,10 +313,10 @@ test("fetchAccountUsage: abort cancels the ACP turn promptly", async () => {
 test("fetchAccountUsage: the total timeout cancels and rejects", async () => {
 	await withRuntime(
 		async (runtime, info) => {
-			await assert.rejects(withDeadline(fetchAccountUsage(runtime, undefined, 300), 5_000, "timed out account usage"), /timed out/i);
+			await runtime.pool.discover(false); // so the time limit measures the turn, not how fast this machine starts a process
+			await assert.rejects(withDeadline(fetchAccountUsage(runtime, undefined, 3_000), 30_000, "timed out account usage"), /timed out/i);
 			const prompt = await waitForLine(info.promptLog, (entry) => entry.event === "prompt", "usage timeout prompt");
-			const events = await readJsonLines(info.eventLog);
-			assert.ok(events.some((event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId));
+			await waitForLine(info.eventLog, (event) => event.event === "session/cancel" && event.sessionId === prompt.sessionId, "cancel");
 		},
 		{ default: { mode: "hang" } },
 	);

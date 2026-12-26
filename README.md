@@ -35,20 +35,34 @@ picture when Claude asks for it. Real session, waits shortened, lighting retouch
 
 ## Install
 
+First, [install Google's Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) and sign in:
+
+```sh
+agy login
+```
+
+Then add the extension to Pi:
+
 ```sh
 pi install npm:@roddcode/pi-antigravity-native
-# Gentle Shell
+```
+
+Or to Gentle Shell:
+
+```sh
 gentle-shell install npm:@roddcode/pi-antigravity-native
 ```
 
-Requires Node.js `>= 22.19.0`, a signed-in Antigravity CLI (`agy >= 1.5.1`), and Pi `>= 1.7.0` or Gentle Shell.
-Do not load another Antigravity bridge at the same time: provider IDs (`agy/*`) collide.
+Restart it, or run `/reload` if it was already open.
+
+You need Node.js `>= 22.19.0`, `agy >= 1.5.1`, and Pi `>= 1.7.0` or Gentle Shell. Remove any other Antigravity
+extension first: they use the same model names and conflict.
 
 ## Quickstart
 
 ```text
 /agy-native setup    # checks agy, sign-in, models and quota
-/model               # pick any agy/* model
+/model               # pick any agy/* model, for example agy/gemini-4-neon
 ```
 
 Setup spends no model turn. If something is missing, it stops and tells you what to do next.
@@ -109,8 +123,8 @@ whether you hit a limit or Google had no free capacity. Subagents do not get the
 |---|---|
 | **Fewer turns.** The model can use several tools at once | Reading four files took 2 turns and 4.2 s, against 5 turns and 9.1 s one at a time |
 | **Less quota on Gemini tool work.** The conversation stays in cache | 70% less uncached input in one four-turn task: 40,309 tokens instead of 135,331 |
-| **Your quota in sight.** Gentle Shell shows it in its own view; Pi shows a chip and warns at 20% and 0% | Reading it spends no tokens, and each Google account has its own numbers |
-| **Long tools can finish.** The model's turn ends before Pi runs a tool | MCP's 180-second limit does not apply to your test suite |
+| **Your quota in sight.** Gentle Shell shows it in its own view; Pi shows it in the status bar and warns when 20% is left and when it runs out | Reading it spends no tokens, and each Google account has its own numbers |
+| **Long tools can finish.** The model's turn ends before Pi runs a tool | A long test suite is never waiting inside the model's turn |
 | **Your sign-in stays with Google's CLI** | The extension never reads, stores or sends your Google OAuth credentials |
 | **Nothing else to install** | No runtime npm dependencies. CI runs on Windows, macOS and Linux |
 
@@ -133,8 +147,8 @@ reports them. For the design behind this, read [how it works](docs/HOW-IT-WORKS.
 <details>
 <summary>Accounts and every other command</summary>
 
-Each extra account registers its own provider, `agy-<alias>`, and reports its own quota. The bridge never
-switches accounts for you. An API-key account has no subscription quota; its key is stored in that
+Each extra account registers its own provider, `agy-<alias>`, and reports its own quota. The extension
+never switches accounts for you. An API-key account has no subscription quota; its key is stored in that
 account's own directory and never logged.
 
 | Command | What it does |
@@ -167,21 +181,21 @@ lists what was tested on each version and what is still pending.
 - **Does it use my Antigravity plan?** Yes. Models, searches and images spend the quota of the account you
   signed in with. Sessions use `agy`'s default agent and cost what the CLI charges for a normal session.
 - **Do I need a Gemini API key?** No. You can set one for an account if you prefer to be billed by API.
-- **Can I use several Google accounts?** Yes, each one is its own provider with its own quota. The bridge
-  never switches accounts for you.
-- **Does Antigravity edit my files?** No. The bridge rejects `agy`'s own file and command requests, and Pi
+- **Can I use several Google accounts?** Yes, each one is its own provider with its own quota. The
+  extension never switches accounts for you.
+- **Does Antigravity edit my files?** No. The extension rejects `agy`'s own file and command requests, and Pi
   runs the tools.
 
 ## Troubleshooting
 
-Start with `/agy-native doctor`: it prints a report you can paste into an issue, with emails and
+Start with `/agy-native doctor`: it prints a report you can paste into an [issue](https://github.com/roddcode/pi-antigravity-native/issues), with emails and
 your home folder masked.
 
 <details>
 <summary>Specific messages and what to do</summary>
 
 - **`agy` not found or not signed in:** confirm `agy --version` works, sign in with `agy`, and rerun `/agy-native doctor`.
-- **Duplicate or conflicting `agy/*` models:** uninstall any other Antigravity bridge before loading this package.
+- **Duplicate or conflicting `agy/*` models:** uninstall any other Antigravity extension before loading this one.
 - **HTTP 429 or quota exhausted:** `/agy-native quota` shows the 5-hour and
   weekly limits for Gemini and for Claude/GPT, with the reset time `agy` announced. Wait for that reset; a second account is a
   separate decision, not a fix for the limit.
@@ -189,7 +203,7 @@ your home folder masked.
   provider or API does not belong to that Antigravity account was refused before anything
   ran. Use `/model` to pick a model from the current provider (`agy` or `agy-<alias>`).
 - **`Eligibility check failed`:** Antigravity refuses that Google account at the CLI
-  level. The bridge surfaces a failed query and shows no numbers; verify the account
+  level. The extension reports the failure and shows no numbers; verify the account
   in the Antigravity CLI first.
 - **Stuck session after an interrupted turn:** `/agy-native reset` (or `reset all`)
   terminates background `agy` processes and clears pooled sessions.

@@ -52,6 +52,16 @@ async function withBench(run: (bench: Bench) => Promise<void>): Promise<void> {
 	}
 }
 
+/** agy records what it received a moment after the caller is answered, so its log is awaited and never read once. */
+async function waitForCount(bench: Bench, event: string, count: number): Promise<void> {
+	const seen = async (): Promise<number> => (await bench.events()).filter((entry) => entry.event === event).length;
+	for (const end = Date.now() + 30_000; Date.now() < end; ) {
+		if ((await seen()) >= count) break;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	assert.equal(await seen(), count, event);
+}
+
 const turns = (events: Record<string, any>[]): Record<string, any>[] => events.filter((event) => event.event === "image_turn");
 
 test("generate_image: saves the file agy produced under the project, by its real format", async () => {
@@ -176,8 +186,8 @@ test("generate_image: permission stays rejected; a refused reference read gets o
 test("generate_image: another native tool cancels the call", async () => {
 	await withBench(async (bench) => {
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_OTHER_TOOL] x" }), /own tool "run_command"/);
+		await waitForCount(bench, "image_cancelled", 1);
 		const events = await bench.events();
-		assert.equal(events.filter((event) => event.event === "image_cancelled").length, 1);
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_MESSAGE] x" }), /own tool "send_message"/);
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_REUSED_ID] x" }), /own tool "run_command"/);
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_UNNAMED] x" }), /own tool "unknown"/);
@@ -210,8 +220,8 @@ test("generate_image: abort and timeout cancel the turn", async () => {
 		while (!turns(await bench.events()).length) await new Promise((resolve) => setTimeout(resolve, 20));
 		controller.abort();
 		await assert.rejects(pending, { name: "AbortError" });
-		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_HANG] x" }, undefined, 700), /timed out after 700ms/);
-		assert.equal((await bench.events()).filter((event) => event.event === "image_cancelled").length, 2);
+		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_HANG] x" }, undefined, 3_000), /timed out after 3000ms/);
+		await waitForCount(bench, "image_cancelled", 2);
 	});
 });
 

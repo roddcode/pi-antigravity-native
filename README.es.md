@@ -35,20 +35,35 @@ imagen cuando Claude se la pide. Sesión real, con las esperas recortadas y la i
 
 ## Instalación
 
+Primero, [instala la CLI de Antigravity de Google](https://antigravity.google/docs/getting-started/?tab=cli) (en
+inglés) e inicia sesión:
+
+```sh
+agy login
+```
+
+Después, agrega la extensión a Pi:
+
 ```sh
 pi install npm:@roddcode/pi-antigravity-native
-# Gentle Shell
+```
+
+O a Gentle Shell:
+
+```sh
 gentle-shell install npm:@roddcode/pi-antigravity-native
 ```
 
-Requiere Node.js `>= 22.19.0`, la CLI de Antigravity con sesión iniciada (`agy >= 1.5.1`) y Pi `>= 1.7.0` o Gentle Shell.
-No cargues otro puente de Antigravity al mismo tiempo: los IDs de proveedor (`agy/*`) colisionan.
+Reinícialo, o ejecuta `/reload` si ya estaba abierto.
+
+Necesitas Node.js `>= 22.19.0`, `agy >= 1.5.1` y Pi `>= 1.7.0` o Gentle Shell. Quita antes cualquier otra extensión
+de Antigravity: usan los mismos nombres de modelo y entran en conflicto.
 
 ## Inicio rápido
 
 ```text
 /agy-native setup    # comprueba agy, la sesión, los modelos y la cuota
-/model               # elige cualquier modelo agy/*
+/model               # elige cualquier modelo agy/*, por ejemplo agy/gemini-4-neon
 ```
 
 `setup` no gasta ningún turno del modelo. Si falta algo, se detiene e indica qué hacer.
@@ -111,8 +126,8 @@ reciben estas dos herramientas.
 |---|---|
 | **Menos turnos.** El modelo puede usar varias herramientas a la vez | Leer cuatro archivos llevó 2 turnos y 4,2 s, frente a 5 turnos y 9,1 s de uno en uno |
 | **Menos cuota al usar herramientas con Gemini.** La conversación se conserva en caché | 70 % menos de entrada sin caché en una tarea de cuatro turnos: 40.309 tokens en lugar de 135.331 |
-| **Tu cuota a la vista.** Gentle Shell la muestra en su propia vista; Pi muestra un indicador y avisa al 20 % y al 0 % | Leerla no gasta tokens y cada cuenta de Google tiene sus propios números |
-| **Las herramientas lentas pueden terminar.** El turno del modelo cierra antes de que Pi ejecute una herramienta | El límite de 180 segundos de MCP no se aplica a tu suite de tests |
+| **Tu cuota a la vista.** Gentle Shell la muestra en su propia vista; Pi la muestra en la barra de estado y avisa cuando queda un 20 % y cuando se agota | Leerla no gasta tokens y cada cuenta de Google tiene sus propios números |
+| **Las herramientas lentas pueden terminar.** El turno del modelo cierra antes de que Pi ejecute una herramienta | Una suite de tests larga nunca queda esperando dentro del turno del modelo |
 | **Tu sesión se queda en la CLI de Google** | La extensión nunca lee, guarda ni envía tus credenciales OAuth de Google |
 | **Nada más que instalar** | Sin dependencias npm en ejecución. La CI corre en Windows, macOS y Linux |
 
@@ -136,7 +151,7 @@ solos, porque los informa `agy`. Para conocer el diseño, lee [cómo funciona](d
 <details>
 <summary>Cuentas y el resto de los comandos</summary>
 
-Cada cuenta adicional registra su propio proveedor, `agy-<alias>`, e informa su propia cuota. El puente
+Cada cuenta adicional registra su propio proveedor, `agy-<alias>`, e informa su propia cuota. La extensión
 nunca cambia de cuenta por ti. Una cuenta con clave API no tiene cuota de suscripción; su clave se guarda
 en el directorio de esa cuenta y nunca se registra.
 
@@ -172,21 +187,21 @@ qué falta.
   cuenta con la que iniciaste sesión. Las sesiones usan el agente predeterminado de `agy` y cuestan lo
   mismo que una sesión normal de la CLI.
 - **¿Necesito una clave API de Gemini?** No. Puedes configurar una por cuenta si prefieres pagar por API.
-- **¿Puedo usar varias cuentas de Google?** Sí. Cada una es un proveedor propio con su propia cuota. El
-  puente nunca cambia de cuenta por ti.
-- **¿Antigravity modifica mis archivos?** No. El puente rechaza los pedidos de `agy` para tocar archivos o
+- **¿Puedo usar varias cuentas de Google?** Sí. Cada una es un proveedor propio con su propia cuota. La
+  extensión nunca cambia de cuenta por ti.
+- **¿Antigravity modifica mis archivos?** No. La extensión rechaza los pedidos de `agy` para tocar archivos o
   ejecutar comandos, y Pi ejecuta las herramientas.
 
 ## Solución de problemas
 
-Empieza con `/agy-native doctor`: genera un informe que puedes pegar en un issue, con los correos
+Empieza con `/agy-native doctor`: genera un informe que puedes pegar en un [issue](https://github.com/roddcode/pi-antigravity-native/issues), con los correos
 y tu carpeta personal ocultos.
 
 <details>
 <summary>Mensajes concretos y qué hacer</summary>
 
 - **`agy` no encontrado o sin sesión iniciada:** confirma que `agy --version` funciona, inicia sesión con `agy` y vuelve a ejecutar `/agy-native doctor`.
-- **Modelos `agy/*` duplicados o en conflicto:** desinstala cualquier otro puente de Antigravity antes de cargar este paquete.
+- **Modelos `agy/*` duplicados o en conflicto:** desinstala cualquier otra extensión de Antigravity antes de cargar esta.
 - **HTTP 429 o cuota agotada:** `/agy-native quota` muestra los límites de 5 horas y
   semanal de Gemini y de Claude/GPT, con la hora de reinicio que anunció `agy`. Espera ese reinicio; una segunda cuenta es una
   decisión aparte, no una solución para el límite.
@@ -194,7 +209,7 @@ y tu carpeta personal ocultos.
   proveedor o API no pertenece a esa cuenta de Antigravity se rechazó antes de ejecutar nada.
   Usa `/model` para elegir un modelo del proveedor actual (`agy` o `agy-<alias>`).
 - **`Eligibility check failed`:** Antigravity rechaza esa cuenta de Google a nivel de CLI.
-  El puente informa de la consulta fallida y no muestra cifras; verifica la cuenta primero
+  La extensión informa del fallo y no muestra cifras; verifica la cuenta primero
   en la Antigravity CLI.
 - **Sesión atascada tras un turno interrumpido:** `/agy-native reset` (o `reset all`)
   termina los procesos `agy` en segundo plano y limpia las sesiones abiertas.

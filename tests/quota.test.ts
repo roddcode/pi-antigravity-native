@@ -539,7 +539,7 @@ test("fetchQuota: callers with a different env or timeout never share one in-fli
 		// Same env, different timeout: the short budget must not adopt the long caller's query (nor the reverse).
 		fake.spawns.length = 0;
 		const env = { QUOTA_FAKE_MODE: "late", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.9 }]) };
-		const patient = fetchQuota({ command: fake.command, env, timeoutMs: 5_000, spawn });
+		const patient = fetchQuota({ command: fake.command, env, timeoutMs: 60_000, spawn });
 		const impatient = fetchQuota({ command: fake.command, env, timeoutMs: 100, spawn });
 		await assert.rejects(impatient, /agy usage timed out/);
 		assert.equal((await patient).groups[0]!.buckets[0]!.remainingFraction, 0.9);
