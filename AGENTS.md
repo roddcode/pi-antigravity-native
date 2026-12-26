@@ -41,9 +41,11 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 |---|---|
 | `src/tool-protocol.ts`, `src/native-tools.ts` | `pnpm exec tsc --noEmit` + `tests/tool-protocol.test.ts` + `tests/native-tools.test.ts` |
 | `src/stream.ts`, `src/session-pool.ts`, `src/acp/*` | `pnpm exec tsc --noEmit` + `tests/acp-integration.test.ts` |
-| `src/quota.ts`, `src/doctor.ts` | `pnpm exec tsc --noEmit` + `tests/quota.test.ts` |
+| `src/quota.ts`, `src/account-usage.ts`, `src/doctor.ts` | `pnpm exec tsc --noEmit` + `tests/quota.test.ts` + `tests/account-usage.test.ts` + `tests/extension.test.ts` |
 | `src/setup.ts`, `src/model-recovery.ts` | `pnpm exec tsc --noEmit` + `tests/setup.test.ts` + `tests/model-recovery.test.ts` |
 | `src/search.ts` | `pnpm exec tsc --noEmit` + `tests/search.test.ts`; keep the ACP permission policy reject-only |
+| `src/image.ts`, `src/optional-tool.ts` | `pnpm exec tsc --noEmit` + `tests/image.test.ts` + `tests/search.test.ts`; keep the reject-only policy and writes inside the project |
+| `src/config.ts` | `pnpm exec tsc --noEmit`; update `docs/CONFIGURATION.md` in the same change |
 | `src/conversation-lock.ts`, `src/atomic-write.ts` | `pnpm exec tsc --noEmit` + `tests/conversation-lock.test.ts` |
 | `agy` version upgrade | `node compat/probe-cli.ts` + update `compat/baselines/` & `compat/matrix.json` |
 | Release / packaging | All tests green + `npm pack --dry-run` + `docs/COMPATIBILITY.md` updated |
@@ -53,6 +55,7 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 - Contracts, lifecycle, and invariant enforcement: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Trust boundaries, secrets, and permissions: [SECURITY.md](SECURITY.md)
 - User-level explanation of sessions, tools, quota and search: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
+- Environment variables and defaults: [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
 - Verified hosts, OS, and `agy` versions: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 - Upstream attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 

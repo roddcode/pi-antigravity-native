@@ -186,6 +186,7 @@ authorized to use.
 
 ## Documentation
 
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every environment variable and its default
 - [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md): ACP integration, quota, data plane and caching pointers
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): verified environments, evidence level and pending checks
 - [ARCHITECTURE.md](ARCHITECTURE.md): module boundaries, the `nothing parked` lifecycle, invariants and known gaps
