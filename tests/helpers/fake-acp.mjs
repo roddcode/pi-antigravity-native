@@ -492,6 +492,8 @@ rl.on("line", (line) => {
 			} else if (imageMode === "NOT_AN_IMAGE") {
 				save("boat_1.jpg", Buffer.from("<html>not an image</html>"));
 				say("The image is ready.");
+			} else if (imageMode === "LONG_LIMIT") {
+				say(`${"I tried to make the boat. ".repeat(30)}RESOURCE_EXHAUSTED (429).`);
 			} else if (imageMode === "LIMIT") {
 				say("I could not create it: the image model answered RESOURCE_EXHAUSTED (429).");
 			} else if (imageMode === "BUSY") {

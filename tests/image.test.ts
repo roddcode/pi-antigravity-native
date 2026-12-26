@@ -100,6 +100,8 @@ test("generate_image: an output path that leaves the project through a link is r
 		await mkdir(bench.home, { recursive: true });
 		await symlink(bench.home, path.join(bench.project, "link"), process.platform === "win32" ? "junction" : "dir");
 		await assert.rejects(resolveOutputBase(bench.project, "link/new/out.png", "x"), /inside the project/);
+		await rm(bench.home, { recursive: true });
+		await assert.rejects(resolveOutputBase(bench.project, "link/new/out.png", "x"), /inside the project/, "a link to a missing folder is still a link");
 	});
 });
 
@@ -186,6 +188,7 @@ test("generate_image: another native tool cancels the call", async () => {
 test("generate_image: no image is an error, and a limit is explained", async () => {
 	await withBench(async (bench) => {
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_LIMIT] x" }), /RESOURCE_EXHAUSTED.*limits images separately from chat/);
+		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_LONG_LIMIT] x" }), /limits images separately from chat/);
 		await assert.rejects(bench.run({ prompt: "[SCENARIO:IMAGE_BUSY] x" }), (error: Error) => {
 			assert.match(error.message, /HTTP 503.*no free capacity right now.*try again in a minute/);
 			assert.doesNotMatch(error.message, /limits images separately/);
