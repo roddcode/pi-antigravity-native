@@ -665,6 +665,40 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		// Several tool calls in one reply: together, spread over chunks, followed by prose, cut off, or one malformed.
+		const parallelMode = /\[SCENARIO:PARALLEL_(BATCH|CHUNKED|PROSE|CUT|BAD|HANGS)\]/.exec(text)?.[1];
+		if (parallelMode) {
+			const say = (value) => sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+			const call = (file) => `<pi_tool_call name="read">{"path":"${file}"}</pi_tool_call>`;
+			let done = false;
+			const end = (stopReason) => {
+				if (done) return;
+				done = true;
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason, usage: { inputTokens: 100, outputTokens: 20 } } });
+			};
+			activeCancels.set(sid, () => end("cancelled"));
+			void (async () => {
+				const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+				const parts = {
+					BATCH: [`Reading both.\n${call("a.md")}\n${call("b.md")}\n`],
+					HANGS: [`Reading both.\n${call("a.md")}\n${call("b.md")}\n`],
+					CHUNKED: ["Reading both.\n", call("a.md"), "\n<pi_tool", '_call name="read">{"pa', 'th":"b.md"}', "</pi_tool_call>"],
+					PROSE: [call("a.md"), "\nThe file says hello.\n", call("b.md")],
+					CUT: [call("a.md"), '\n<pi_tool_call name="read">{"path":"b'],
+					BAD: [call("a.md"), '\n<pi_tool_call name="read">{path: nope</pi_tool_call>'],
+				}[parallelMode];
+				for (const part of parts) {
+					if (done) return;
+					say(part);
+					// Slower than the window between calls, so an open block has to keep the turn alive.
+					await pause(parallelMode === "CHUNKED" && part !== parts[1] ? 120 : 5);
+				}
+				if (parallelMode !== "HANGS") end("end_turn");
+			})();
+			return;
+		}
+
 		// A tool call on a session that has not completed a turn: agy ends on its own, keeps talking, or goes native.
 		const settleMode = /\[SCENARIO:SETTLE_(ENDS|TALKS|NATIVE|HANGS)\]/.exec(text)?.[1];
 		if (settleMode) {

@@ -1479,7 +1479,7 @@ test("ACP prompt fidelity: leading-slash prompts fall back to text without embed
 // agy 1.6.4 serves a session from its prompt cache only after one of its turns has completed (measured 2026-12-25: a first
 // turn cancelled at a tool call left every later turn uncached; letting it end, ~145 ms later, gave 92-94% from turn 2).
 test("ACP cache: a session's first tool turn ends on its own, and later tool turns are cancelled as before", async () => {
-	await withRuntime(async (runtime) => {
+	const body = async (runtime: AgyRuntime): Promise<void> => {
 		const streamAgy = makeStreamAgy(runtime);
 		const messages: Message[] = [{ role: "user", content: "[SCENARIO:SETTLE_ENDS] one", timestamp: Date.now() }];
 		const reasons: Array<string | undefined> = [];
@@ -1501,7 +1501,9 @@ test("ACP cache: a session's first tool turn ends on its own, and later tool tur
 		}
 		assert.deepEqual(reasons, ["end_turn", "cancelled", "cancelled"]);
 		assert.deepEqual([runtime.pool.status().idle, runtime.pool.status().busy], [1, 0]);
-	});
+	};
+	// No window for parallel calls: only the first-turn rule may delay a cancel here.
+	await withRuntime(body, {}, { PI_AGY_PARALLEL_MS: "0" });
 });
 
 test("ACP cache: waiting for the first turn stops at once when agy goes on, and at the limit when it does not end", async () => {
@@ -1534,6 +1536,79 @@ test("ACP cache: PI_AGY_SETTLE_MS=0 cancels the first tool turn at once", async 
 			assert.equal(done.message.rawStopReason, "cancelled");
 		},
 		{},
-		{ PI_AGY_SETTLE_MS: "0" },
+		{ PI_AGY_SETTLE_MS: "0", PI_AGY_PARALLEL_MS: "0" },
+	);
+});
+
+const parallelTurn = async (runtime: AgyRuntime, mode: string) => {
+	const user = { role: "user" as const, content: `[SCENARIO:PARALLEL_${mode}]`, timestamp: Date.now() };
+	const events = await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([user]), { sessionId: `sess-parallel-${mode}` }));
+	const done = events.find((event) => event.type === "done");
+	assert.ok(done && done.type === "done", `${mode}: ${JSON.stringify(events.at(-1))}`);
+	assert.equal(done.reason, "toolUse", mode);
+	const calls = done.message.content.filter((block) => block.type === "toolCall");
+	return { user, events, message: done.message, calls };
+};
+
+test("ACP parallel tools: every call of one reply reaches Pi, and their results continue the same session", async () => {
+	for (const mode of ["BATCH", "CHUNKED"]) {
+		await withRuntime(
+			async (runtime, home) => {
+				const { user, events, message, calls } = await parallelTurn(runtime, mode);
+				assert.deepEqual(calls.map((call) => call.arguments), [{ path: "a.md" }, { path: "b.md" }], mode);
+				assert.equal(new Set(calls.map((call) => call.id)).size, 2, mode);
+				assert.equal(events.filter((event) => event.type === "toolcall_end").length, 2, mode);
+				assert.deepEqual(message.content.map((block) => block.type), ["text", "toolCall", "toolCall"], mode);
+				assert.equal(runtime.pool.status().idle, 1, mode);
+
+				const results = calls.map((call, index) => ({
+					role: "toolResult" as const,
+					toolCallId: call.id,
+					toolName: "read",
+					content: [{ type: "text" as const, text: `TOOL_RESULT_MARKER: file ${index}` }],
+					isError: false,
+					timestamp: Date.now(),
+				}));
+				await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([user, message, ...results] as Message[]), { sessionId: `sess-parallel-${mode}` }));
+				const entries = await promptLogEntries(home);
+				assert.equal(entries.length, 2, "one prompt carries both results");
+				assert.equal(new Set(entries.map((entry) => entry.sid)).size, 1, "the session is continued, not replayed");
+				const wire = JSON.stringify(entries.at(-1));
+				for (const [index, call] of calls.entries()) assert.ok(wire.includes(call.id) && wire.includes(`file ${index}`), mode);
+				assert.ok(!wire.includes("SCENARIO:PARALLEL"), "history is not sent again");
+			},
+			{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+			{ PI_AGY_PARALLEL_MS: "60", PI_AGY_SETTLE_MS: "60" },
+		);
+	}
+});
+
+test("ACP parallel tools: prose after a call ends the reply, and a cut or malformed call keeps the valid one", async () => {
+	await withRuntime(async (runtime) => {
+		const prose = await parallelTurn(runtime, "PROSE");
+		assert.deepEqual(prose.calls.map((call) => call.arguments), [{ path: "a.md" }]);
+		assert.doesNotMatch(JSON.stringify(prose.message.content), /says hello/);
+		for (const mode of ["CUT", "BAD"]) {
+			const { calls } = await parallelTurn(runtime, mode);
+			assert.deepEqual(calls[0]!.arguments, { path: "a.md" }, mode);
+			assert.equal((calls[0] as { argumentsError?: string }).argumentsError, undefined, mode);
+			assert.equal(calls.length, 2, mode);
+			assert.ok((calls[1] as { argumentsError?: string }).argumentsError, mode);
+		}
+	});
+});
+
+test("ACP parallel tools: a turn agy leaves open after its calls is cancelled after the window", async () => {
+	await withRuntime(
+		async (runtime) => {
+			await runtime.pool.discover(false);
+			const started = Date.now();
+			const { calls, message } = await parallelTurn(runtime, "HANGS");
+			assert.equal(calls.length, 2);
+			assert.equal(message.rawStopReason, "cancelled");
+			assert.ok(Date.now() - started < 1_500);
+		},
+		{},
+		{ PI_AGY_PARALLEL_MS: "80", PI_AGY_SETTLE_MS: "80" },
 	);
 });

@@ -45,6 +45,8 @@ export interface AgyConfig {
 	/** How long a session that has not completed a turn yet may take to end its own turn after a tool call, instead of
 	 *  being cancelled at once. agy caches a session's prompt only after one completed turn. 0 cancels at once. */
 	settleMs: number;
+	/** How long a reply that already holds a complete tool call may take to add another before its turn is ended. */
+	parallelMs: number;
 	/** The agy config root whose user preferences (AI credits) the default account follows: `~/.gemini`, the one the
 	 *  agy CLI itself uses. PI_AGY_FOLLOW_DIR overrides it; "off" disables following. */
 	followDir: string | null;
@@ -73,6 +75,7 @@ export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
 	phantomTokens: 32_000,
 	// Measured on agy 1.6.4: the turn ends about 145 ms after the call.
 	settleMs: 2_000,
+	parallelMs: 250,
 	keepMs: 7 * 24 * 60 * 60_000,
 	followDir: path.join(os.homedir(), ".gemini"),
 	searchTimeoutMs: 90_000,
@@ -96,6 +99,7 @@ export const CONFIG_ENV_NAMES = [
 	"PI_AGY_BACKEND_RETRIES",
 	"PI_AGY_PHANTOM_TOKENS",
 	"PI_AGY_SETTLE_MS",
+	"PI_AGY_PARALLEL_MS",
 	"PI_AGY_KEEP_DAYS",
 	"PI_AGY_FOLLOW_DIR",
 	"PI_AGY_SEARCH_TIMEOUT_SEC",
@@ -137,6 +141,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		backendRetries: positiveInt(env.PI_AGY_BACKEND_RETRIES, DEFAULT_CONFIG.backendRetries),
 		phantomTokens: positiveInt(env.PI_AGY_PHANTOM_TOKENS, DEFAULT_CONFIG.phantomTokens),
 		settleMs: positiveInt(env.PI_AGY_SETTLE_MS, DEFAULT_CONFIG.settleMs),
+		parallelMs: positiveInt(env.PI_AGY_PARALLEL_MS, DEFAULT_CONFIG.parallelMs),
 		// At least one day when enabled: shorter would race sessions still pooled (tool TTL 30 min) on POSIX.
 		keepMs: keepWindow(env.PI_AGY_KEEP_DAYS),
 		// Under node:test (NODE_TEST_CONTEXT) nothing is read from the user's real ~/.gemini unless a test asks for it.

@@ -180,6 +180,8 @@ class Translator {
 	/** The unfinished last line of the visible text (a fence marker can be split across chunks). */
 	#partialLine = "";
 	toolCalled = false;
+	/** Set when something other than another tool call followed a call: nothing after it belongs to the reply. */
+	callsClosed = false;
 	producedOutput = false;
 	/** pi's tool names for this request: a native agy tool call with one of these names is taken as a pi tool call. */
 	toolNames: ReadonlySet<string> = new Set();
@@ -227,9 +229,17 @@ class Translator {
 		this.#atLineStart = this.#partialLine.trim() === "";
 	}
 
-	/** Returns true when this chunk completed a tool-call block. */
+	/** True while a call block after the first complete one is still being written. */
+	get callPending(): boolean {
+		return this.toolCalled && !this.callsClosed && this.#parser.pending;
+	}
+
+	/** Returns true when the reply holds at least one complete tool call. */
 	message(chunk: string): boolean {
-		if (this.toolCalled) return false;
+		if (this.toolCalled) {
+			if (!this.callsClosed) this.#apply(this.#parser.push(chunk));
+			return true;
+		}
 		// Before the model has answered, every retry notice is agy's (a 429 one is acted on by the caller).
 		const notice = parseApiRetryNotice(chunk);
 		if (notice && !this.producedOutput) {
@@ -300,6 +310,7 @@ class Translator {
 		this.#parser = new ToolCallStreamParser();
 		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
 		this.#toolCall({ id: acpToolCallId ?? makeToolCallId(), name: mapped.name, arguments: mapped.arguments, raw: "" });
+		this.callsClosed = true;
 		return true;
 	}
 
@@ -309,16 +320,18 @@ class Translator {
 	}
 
 	finish(): void {
-		if (this.#parseTools && !this.toolCalled) this.#apply(this.#parser.end());
+		if (this.#parseTools && !this.callsClosed) this.#apply(this.#parser.end());
 		if (!this.toolCalled) this.#flushAnswer();
 		this.#close();
 	}
 
 	#apply(events: ProtocolEvent[]): void {
 		for (const event of events) {
-			if (this.toolCalled) return; // anything after the first tool call is discarded
-			if (event.type === "text") this.#answer(event.text);
-			else this.#toolCall(event.call);
+			if (this.callsClosed) return;
+			if (event.type === "toolCall") this.#toolCall(event.call);
+			else if (!this.toolCalled) this.#answer(event.text);
+			// Prose after a call is usually an invented result: drop it and every call behind it.
+			else if (event.text.trim()) this.callsClosed = true;
 		}
 	}
 
@@ -1062,6 +1075,16 @@ async function runTurn(
 	// milliseconds). Nothing is parked: the tool has not started, and any further model activity cancels at once.
 	const settleMs = lease.turnCompleted ? 0 : runtime.config.settleMs;
 	let settleTimer: NodeJS.Timeout | undefined;
+	/** The reply holds a complete tool call: leave it a short window to add another, then end the turn. A block that is
+	 *  still being written keeps the window open; the silence and total timeouts still apply to it. */
+	const waitForMoreCalls = (): void => {
+		if (cancelReason || settled) return;
+		const wait = Math.max(settleMs, runtime.config.parallelMs);
+		if (translator.callsClosed || (wait <= 0 && !translator.callPending)) return requestCancel("tool");
+		if (settleTimer) clearTimeout(settleTimer);
+		settleTimer = setTimeout(() => (translator.callPending ? waitForMoreCalls() : requestCancel("tool")), Math.max(wait, 1));
+		settleTimer.unref();
+	};
 	const totalMs = remainingMs ?? (options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 0);
 	let totalTimer: NodeJS.Timeout | undefined;
 	const graceMs = runtime.config.cancelGraceMs;
@@ -1147,16 +1170,7 @@ async function runTurn(
 				if (cancelReason) break;
 				const text = updateText(update);
 				const prevNotice = translator.retryNotice;
-				if (settleTimer) {
-					if (text.trim()) requestCancel("tool");
-					break;
-				}
-				if (translator.message(text)) {
-					if (settleMs > 0) {
-						settleTimer = setTimeout(() => requestCancel("tool"), settleMs);
-						settleTimer.unref();
-					} else requestCancel("tool");
-				}
+				if (translator.message(text)) waitForMoreCalls();
 				// Any real model message chunk (not agy's pre-output retry notice) ends the backend-retry watch.
 				if (translator.producedOutput || translator.toolCalled || (text.length > 0 && translator.retryNotice === prevNotice && !parseApiRetryNotice(text))) {
 					receivedModelUpdate = true;
