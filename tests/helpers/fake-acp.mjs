@@ -665,6 +665,25 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		// A tool call on a session that has not completed a turn: agy ends on its own, keeps talking, or goes native.
+		const settleMode = /\[SCENARIO:SETTLE_(ENDS|TALKS|NATIVE|HANGS)\]/.exec(text)?.[1];
+		if (settleMode) {
+			const say = (value) => sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+			say(`Reading.\n<pi_tool_call name="read">{"path":"README.md"}</pi_tool_call>`);
+			if (settleMode === "TALKS") say("\nThe file says hello.");
+			if (settleMode === "NATIVE") sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_after", name: "run_command", rawInput: { CommandLine: "echo no" } });
+			const timer = setTimeout(() => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			}, settleMode === "ENDS" ? 60 : 5_000);
+			activeCancels.set(sid, () => {
+				clearTimeout(timer);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled", usage: { inputTokens: 100, outputTokens: 20 } } });
+			});
+			return;
+		}
+
 		if (text.includes("[SCENARIO:TOOL]")) {
 			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to read README." } });
 			sendUpdate(sid, {

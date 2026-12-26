@@ -2,6 +2,11 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.4.1] - 2026-12-25
+
+### Fixed
+- **Gemini sessions that never used the prompt cache:** when the first turn of a session was a tool call, the bridge cancelled it, and `agy 1.6.4` then served every later tool turn uncached until one turn completed. The bridge now lets a session's first tool turn end on its own, which took about 145 ms in the measured run, and cancels later tool turns as before. In the same four-turn Gentle Shell task with `gemini-4-neon`, uncached input went from 135,331 to 40,309 tokens, with 93% to 94% of the prompt cached from the second turn. Claude models were already cached and did not change. If the model keeps writing or calls another tool, the turn is cancelled at once; `PI_AGY_SETTLE_MS` sets the limit (2,000 ms by default, 0 restores the old behavior).
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

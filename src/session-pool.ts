@@ -65,6 +65,9 @@ export interface Lease {
 	/** True for a fresh session whose agy has no system-prompt hook: the caller must put the system text (pi's prompt
 	 *  and the tool protocol) into this session's first prompt. Always false for a reused session. */
 	readonly systemInline: boolean;
+	/** True once agy completed a turn of this session in this process: only then does it cache the session's prompt. */
+	readonly turnCompleted: boolean;
+	markTurnCompleted(): void;
 	/** Return the session (reusable) or discard it. Idempotent and never throws. */
 	finish(outcome: LeaseOutcome): Promise<void>;
 }
@@ -138,6 +141,8 @@ interface Entry {
 	timer: NodeJS.Timeout | undefined;
 	/** Bumped on every lease: a resume record started for an earlier turn is dropped once the session moved on. */
 	generation?: number;
+	/** See Lease.turnCompleted. */
+	turnCompleted?: boolean;
 }
 
 function firstDifference(a: readonly string[], b: readonly string[]): number {
@@ -1028,6 +1033,12 @@ export class SessionPool {
 			geminiDir: this.#staging?.geminiDir,
 			workDir: this.#staging?.workDir,
 			systemInline: !reused && entry.systemInline,
+			get turnCompleted() {
+				return entry.turnCompleted === true;
+			},
+			markTurnCompleted: () => {
+				entry.turnCompleted = true;
+			},
 			finish: async (outcome) => {
 				if (finished) return;
 				finished = true;

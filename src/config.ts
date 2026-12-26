@@ -42,6 +42,9 @@ export interface AgyConfig {
 	/** A visible answer right after a tool result that made no tool call yet hid at least this many reasoning/output
 	 *  tokens is a phantom completion (it reports work no tool did); the bridge nudges it once. 0 disables. */
 	phantomTokens: number;
+	/** How long a session that has not completed a turn yet may take to end its own turn after a tool call, instead of
+	 *  being cancelled at once. agy caches a session's prompt only after one completed turn. 0 cancels at once. */
+	settleMs: number;
 	/** The agy config root whose user preferences (AI credits) the default account follows: `~/.gemini`, the one the
 	 *  agy CLI itself uses. PI_AGY_FOLLOW_DIR overrides it; "off" disables following. */
 	followDir: string | null;
@@ -68,6 +71,8 @@ export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
 	backendRetries: 3,
 	// Recorded 2026-12-11..17: phantom completions hid 54k-217k reasoning tokens; real post-tool answers hide <5.4k at p90.
 	phantomTokens: 32_000,
+	// Measured on agy 1.6.4: the turn ends about 145 ms after the call.
+	settleMs: 2_000,
 	keepMs: 7 * 24 * 60 * 60_000,
 	followDir: path.join(os.homedir(), ".gemini"),
 	searchTimeoutMs: 90_000,
@@ -90,6 +95,7 @@ export const CONFIG_ENV_NAMES = [
 	"PI_AGY_RESUME",
 	"PI_AGY_BACKEND_RETRIES",
 	"PI_AGY_PHANTOM_TOKENS",
+	"PI_AGY_SETTLE_MS",
 	"PI_AGY_KEEP_DAYS",
 	"PI_AGY_FOLLOW_DIR",
 	"PI_AGY_SEARCH_TIMEOUT_SEC",
@@ -130,6 +136,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		resume: !/^(0|false|off|no)$/i.test(env.PI_AGY_RESUME?.trim() ?? ""),
 		backendRetries: positiveInt(env.PI_AGY_BACKEND_RETRIES, DEFAULT_CONFIG.backendRetries),
 		phantomTokens: positiveInt(env.PI_AGY_PHANTOM_TOKENS, DEFAULT_CONFIG.phantomTokens),
+		settleMs: positiveInt(env.PI_AGY_SETTLE_MS, DEFAULT_CONFIG.settleMs),
 		// At least one day when enabled: shorter would race sessions still pooled (tool TTL 30 min) on POSIX.
 		keepMs: keepWindow(env.PI_AGY_KEEP_DAYS),
 		// Under node:test (NODE_TEST_CONTEXT) nothing is read from the user's real ~/.gemini unless a test asks for it.

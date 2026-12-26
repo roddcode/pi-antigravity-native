@@ -744,7 +744,7 @@ test("ACP adversarial: a tool cancel agy ignores quarantines that process and ke
 			assert.equal(runtime.pool.status().alive, false);
 		},
 		{},
-		{ PI_AGY_CANCEL_GRACE_MS: "500" },
+		{ PI_AGY_CANCEL_GRACE_MS: "500", PI_AGY_SETTLE_MS: "0" },
 	);
 });
 
@@ -1266,7 +1266,7 @@ test("ACP deadline: an expired request leaves the pool drain and the healthy pee
 			assert.match(log, /after the drain/);
 		},
 		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
-		{ PI_AGY_CANCEL_GRACE_MS: "500" },
+		{ PI_AGY_CANCEL_GRACE_MS: "500", PI_AGY_SETTLE_MS: "0" },
 	);
 });
 
@@ -1473,5 +1473,67 @@ test("ACP prompt fidelity: leading-slash prompts fall back to text without embed
 				},
 			},
 		},
+	);
+});
+
+// agy 1.6.4 serves a session from its prompt cache only after one of its turns has completed (measured 2026-12-25: a first
+// turn cancelled at a tool call left every later turn uncached; letting it end, ~145 ms later, gave 92-94% from turn 2).
+test("ACP cache: a session's first tool turn ends on its own, and later tool turns are cancelled as before", async () => {
+	await withRuntime(async (runtime) => {
+		const streamAgy = makeStreamAgy(runtime);
+		const messages: Message[] = [{ role: "user", content: "[SCENARIO:SETTLE_ENDS] one", timestamp: Date.now() }];
+		const reasons: Array<string | undefined> = [];
+		for (let turn = 0; turn < 3; turn += 1) {
+			const done = (await collectEvents(streamAgy(MODEL, ctx(messages), { sessionId: "sess-settle" }))).find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			assert.equal(done.reason, "toolUse");
+			const calls = done.message.content.filter((block) => block.type === "toolCall");
+			assert.equal(calls.length, 1);
+			reasons.push(done.message.rawStopReason);
+			messages.push(done.message, {
+				role: "toolResult",
+				toolCallId: calls[0]!.id,
+				toolName: "read",
+				content: [{ type: "text", text: "[SCENARIO:SETTLE_ENDS] again" }],
+				isError: false,
+				timestamp: Date.now(),
+			} as Message);
+		}
+		assert.deepEqual(reasons, ["end_turn", "cancelled", "cancelled"]);
+		assert.deepEqual([runtime.pool.status().idle, runtime.pool.status().busy], [1, 0]);
+	});
+});
+
+test("ACP cache: waiting for the first turn stops at once when agy goes on, and at the limit when it does not end", async () => {
+	for (const [mode, settleMs, maxMs] of [["TALKS", "4000", 2_000], ["NATIVE", "4000", 2_000], ["HANGS", "300", 2_500]] as const) {
+		await withRuntime(
+			async (runtime) => {
+				await runtime.pool.discover(false);
+				const started = Date.now();
+				const message = { role: "user" as const, content: `[SCENARIO:SETTLE_${mode}]`, timestamp: Date.now() };
+				const done = (await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([message]), { sessionId: `sess-${mode}` }))).find((event) => event.type === "done");
+				assert.ok(done && done.type === "done", mode);
+				assert.equal(done.reason, "toolUse", mode);
+				assert.equal(done.message.rawStopReason, "cancelled", mode);
+				assert.deepEqual(done.message.content.map((block) => block.type), ["text", "toolCall"], mode);
+				assert.doesNotMatch(JSON.stringify(done.message.content), /says hello/, mode);
+				assert.ok(Date.now() - started < maxMs, `${mode} took ${Date.now() - started} ms`);
+			},
+			{},
+			{ PI_AGY_SETTLE_MS: settleMs },
+		);
+	}
+});
+
+test("ACP cache: PI_AGY_SETTLE_MS=0 cancels the first tool turn at once", async () => {
+	await withRuntime(
+		async (runtime) => {
+			const message = { role: "user" as const, content: "[SCENARIO:SETTLE_ENDS]", timestamp: Date.now() };
+			const done = (await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([message]), { sessionId: "sess-off" }))).find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			assert.equal(done.message.rawStopReason, "cancelled");
+		},
+		{},
+		{ PI_AGY_SETTLE_MS: "0" },
 	);
 });

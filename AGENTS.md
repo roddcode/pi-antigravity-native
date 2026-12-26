@@ -20,7 +20,7 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 
 - **Zero runtime dependencies:** `package.json` must not add `dependencies`; rely on Node 22+ built-ins and Pi `peerDependencies`.
 - **Never pass `--agent` or `systemPrompt.append` to `agy acp`:** `agy >= 1.5.17` bills custom-agent sessions (`agentScript=true`) at ~4x quota. Keep default-agent mode (`src/acp/staging.ts`, `src/session-pool.ts`).
-- **Nothing parked:** Tool calls must cancel the active ACP turn and return `stopReason: "toolUse"` to Pi. Never hold open HTTP/RPC requests waiting for Pi tool execution.
+- **Nothing parked:** Tool calls must end the active ACP turn and return `stopReason: "toolUse"` to Pi: by cancelling it, or on a session with no completed turn, by letting `agy` end it within `PI_AGY_SETTLE_MS` so the prompt gets cached. Never hold open HTTP/RPC requests waiting for Pi tool execution.
 - **No credential access:** Never read, log, or forward OAuth tokens; strip `GEMINI_API_KEY` / `GOOGLE_API_KEY` from spawned `agy` environments unless an account is explicitly in `api-key` mode.
 - **Windows first-class:** All tests and process cleanup (`src/acp/process-tree.ts`, `src/atomic-write.ts`, `src/conversation-lock.ts`) must pass natively on Windows without POSIX-only shell assumptions.
 

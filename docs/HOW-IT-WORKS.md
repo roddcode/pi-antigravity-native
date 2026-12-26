@@ -90,6 +90,10 @@ restart not being separately isolated, are recorded in
 [COMPATIBILITY.md](COMPATIBILITY.md). These are input-token measurements
 reported by `agy`, not a promise of total cost or latency reductions.
 
+`agy` starts caching a Gemini session after one of its turns completes. The bridge normally cancels a turn as soon as
+the model asks for a tool, so on a new session it first lets the turn end by itself. No tool runs during that wait, and
+the turn is cancelled at once if the model continues or after `PI_AGY_SETTLE_MS` (2,000 ms by default).
+
 ## Runtime conditions
 
 `agy` must be installed and signed in. Sessions run in its default-agent mode

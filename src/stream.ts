@@ -1057,6 +1057,11 @@ async function runTurn(
 ): Promise<TurnResult> {
 	const { process: proc, acpSessionId } = lease;
 	const silenceMs = runtime.config.silenceMs;
+	// agy starts caching a session's prompt after its first completed turn; a session whose turns were all cancelled is
+	// billed in full every time. So until one completes, a tool call lets agy end the turn itself (it does within
+	// milliseconds). Nothing is parked: the tool has not started, and any further model activity cancels at once.
+	const settleMs = lease.turnCompleted ? 0 : runtime.config.settleMs;
+	let settleTimer: NodeJS.Timeout | undefined;
 	const totalMs = remainingMs ?? (options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 0);
 	let totalTimer: NodeJS.Timeout | undefined;
 	const graceMs = runtime.config.cancelGraceMs;
@@ -1142,7 +1147,16 @@ async function runTurn(
 				if (cancelReason) break;
 				const text = updateText(update);
 				const prevNotice = translator.retryNotice;
-				if (translator.message(text)) requestCancel("tool");
+				if (settleTimer) {
+					if (text.trim()) requestCancel("tool");
+					break;
+				}
+				if (translator.message(text)) {
+					if (settleMs > 0) {
+						settleTimer = setTimeout(() => requestCancel("tool"), settleMs);
+						settleTimer.unref();
+					} else requestCancel("tool");
+				}
 				// Any real model message chunk (not agy's pre-output retry notice) ends the backend-retry watch.
 				if (translator.producedOutput || translator.toolCalled || (text.length > 0 && translator.retryNotice === prevNotice && !parseApiRetryNotice(text))) {
 					receivedModelUpdate = true;
@@ -1153,6 +1167,7 @@ async function runTurn(
 			case "agent_thought_chunk":
 				receivedModelUpdate = true;
 				stopBackendTimer();
+				if (settleTimer) requestCancel("tool");
 				if (!cancelReason) translator.thought(updateText(update));
 				break;
 			case "usage_update":
@@ -1165,7 +1180,7 @@ async function runTurn(
 				receivedModelUpdate = true;
 				stopBackendTimer();
 				if (cancelReason) break;
-				if (translator.nativeCall(update)) requestCancel("tool");
+				if (settleTimer || translator.nativeCall(update)) requestCancel("tool");
 				break;
 			case PERMISSION_DENIED_UPDATE:
 				// A native tool that needed approval was denied. Visible in traces only.
@@ -1291,6 +1306,7 @@ async function runTurn(
 			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
 			await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 		}
+		if (first.result.stopReason === "end_turn") lease.markTurnCompleted();
 		return {
 			result: first.result,
 			cancelReason,
@@ -1306,6 +1322,7 @@ async function runTurn(
 		if (totalTimer) clearTimeout(totalTimer);
 		stopBackendTimer();
 		if (graceTimer) clearTimeout(graceTimer);
+		if (settleTimer) clearTimeout(settleTimer);
 		options?.signal?.removeEventListener("abort", onAbort);
 		stop();
 	}
