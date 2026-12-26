@@ -70,6 +70,8 @@ Los subagentes no reciben esta herramienta.
   vista de uso. Pi muestra un indicador y avisa al 20 % y al 0 %.
 - **Las herramientas lentas pueden terminar.** El puente cierra el turno del modelo antes de que Pi
   ejecute una herramienta, así que el límite de 180 segundos de MCP no corta una suite de tests larga.
+- **Varias herramientas a la vez.** Los modelos pueden leer archivos o iniciar subagentes en paralelo.
+  Leer cuatro archivos llevó dos turnos en lugar de cinco en nuestra prueba.
 - **Menos cuota al usar herramientas con Gemini.** Las sesiones conservan su prompt en caché desde el
   segundo turno. En una tarea de cuatro turnos, la entrada sin caché bajó de 135.331 a 40.309 tokens.
 - **Los modelos nuevos aparecen solos.** `agy` informa los modelos y sus niveles de razonamiento.

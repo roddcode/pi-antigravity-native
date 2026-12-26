@@ -19,6 +19,10 @@ replaying history. When a forked Pi session needs the same context, the bridge
 copies an idle matching `agy` session with `session/fork` if the handshake
 advertises it.
 
+Pi decides when to compact a long conversation. `agy` can also summarize on its own, so the bridge raises that threshold
+to 95% of the context window (`PI_AGY_AUTO_COMPACT`). If `agy` summarizes a continued session anyway, the next turn
+starts a new session from Pi's full history.
+
 ## Tool calls and Pi ownership
 
 Tool calls use a visible-text protocol that accepts bare-tag envelopes and
@@ -35,6 +39,10 @@ runs the tool with its own approvals, cards and hooks; no turn is parked and no
 `thinking_end`, so thinking folds behave as they do with any other provider.
 Image inputs travel as ACP image blocks with SHA-256 digests, so warm session
 reuse survives a pasted screenshot.
+
+A reply can hold several calls when they do not depend on each other. Pi runs them and the bridge returns all results in
+one prompt. After a complete call, the bridge waits `PI_AGY_PARALLEL_MS` (250 ms by default) for another one. Any prose
+after a call is dropped, since the tool has not run yet. A call that was interrupted is reported to the model as such.
 
 ## Prompt data plane vs agy control plane
 

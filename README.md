@@ -67,6 +67,8 @@ Antigravity quota, about 26,000 tokens in one measured search. Subagents do not 
   Pi shows a status chip and warns at 20% and 0%.
 - **Long tools can finish.** The bridge ends the model turn before Pi runs a tool, so a long test
   suite is not cut off by MCP's 180-second limit.
+- **Several tools at once.** Models can read files or start subagents in parallel. Reading four files
+  took two turns instead of five in our test.
 - **Less quota on Gemini tool work.** Sessions keep their prompt in cache from the second turn. In one
   four-turn task, that cut uncached input from 135,331 to 40,309 tokens.
 - **New models show up by themselves.** Models and thinking levels come from `agy`.
