@@ -23,7 +23,8 @@ import {
 import { preferredStartupModel, recoverStartupModel, type PreferredModel } from "./model-recovery.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
-import { readSearchEnabled, SearchToolController, writeSearchEnabled } from "./search.ts";
+import { OptionalToolController, readToolEnabled, writeToolEnabled } from "./optional-tool.ts";
+import { SEARCH_SETTING_FILE, searchToolSpec } from "./search.ts";
 import { setupText, type SetupDeps } from "./setup.ts";
 import {
 	doctorText,
@@ -106,7 +107,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	const runtime = new AgyRuntime();
 	const manager = new AccountManager({ host: pi, defaultRuntime: runtime });
 	manager.registerDefault();
-	const search = new SearchToolController(pi, runtime);
+	const search = new OptionalToolController(pi, () => runtime.config.home, searchToolSpec(runtime));
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 	const quotaAlerts = new QuotaAlertTracker();
@@ -253,11 +254,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
 					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
-					search: {
-						enabled: () => search.enabled,
-						problem: () => search.problem,
-						set: (enabled) => search.setEnabled(enabled),
-					},
+					search: toolSwitch(search),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -307,7 +304,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
-		search.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
+		for (const tool of [search]) tool.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
 		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
 		recoverModel(ctx);
@@ -377,11 +374,12 @@ function completions(manager: AccountManager, prefix: string): AutocompleteItem[
 	}
 	const sub = parts[0];
 	if (parts.length > 2) return null; // the account is the only argument that completes
-	if (sub === "search") {
+	const tool = OPTIONAL_TOOLS[sub ?? ""];
+	if (tool) {
 		const typed = parts[1] ?? "";
 		const options = [
-			{ value: "search on", label: "on", description: "Expose google_search; each search spends Antigravity quota" },
-			{ value: "search off", label: "off", description: "Hide google_search" },
+			{ value: `${sub} on`, label: "on", description: `Expose ${tool.name}; ${tool.cost}` },
+			{ value: `${sub} off`, label: "off", description: `Hide ${tool.name}` },
 		].filter((entry) => entry.label.startsWith(typed));
 		return options.length ? options : null;
 	}
@@ -406,14 +404,29 @@ export interface HandleCallbacks {
 	usageSourceHealth?: () => UsageSourceHealth;
 	/** Test seam for `/agy-native setup` dependencies (quota etc.); production passes none. */
 	setupDeps?: Partial<SetupDeps>;
-	/** Optional google_search tool state for `/agy-native search`. */
-	search?: {
-		enabled(): boolean | Promise<boolean>;
-		/** Set when the tool is on but another extension owns its name. */
-		problem?(): string | undefined;
-		set(enabled: boolean): Promise<void>;
+	/** Live state of the optional tool for `/agy-native search`. */
+	search?: ToolSwitch;
+}
+
+export interface ToolSwitch {
+	enabled(): boolean | Promise<boolean>;
+	/** Set when the tool is on but another extension owns its name. */
+	problem?(): string | undefined;
+	set(enabled: boolean): Promise<void>;
+}
+
+function toolSwitch(controller: OptionalToolController): ToolSwitch {
+	return {
+		enabled: () => controller.enabled,
+		problem: () => controller.problem,
+		set: (enabled) => controller.setEnabled(enabled),
 	};
 }
+
+/** The tools `/agy-native <subcommand> on|off` switches. */
+const OPTIONAL_TOOLS: Record<string, { name: string; file: string; cost: string }> = {
+	search: { name: "google_search", file: SEARCH_SETTING_FILE, cost: "each search spends Antigravity quota" },
+};
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
 export async function handle(
@@ -446,35 +459,33 @@ export async function handle(
 			return;
 		}
 		case "search": {
+			const command = action.toLowerCase() as "search";
+			const { name, file, cost } = OPTIONAL_TOOLS[command]!;
+			const live = callbacks?.[command];
 			const arg = (first ?? "").toLowerCase();
 			if (!arg) {
-				const enabled = callbacks?.search ? await callbacks.search.enabled() : await readSearchEnabled(manager.home);
-				const problem = enabled ? callbacks?.search?.problem?.() : undefined;
+				const enabled = live ? await live.enabled() : await readToolEnabled(manager.home, file);
+				const problem = enabled ? live?.problem?.() : undefined;
 				if (problem) {
-					say(`pi-antigravity-native: google_search is on but unavailable: ${problem}`, "warning");
+					say(`pi-antigravity-native: ${name} is on but unavailable: ${problem}`, "warning");
 					return;
 				}
 				say(
 					enabled
-						? "pi-antigravity-native: google_search is on (each search spends Antigravity quota)"
-						: "pi-antigravity-native: google_search is off (each search spends Antigravity quota; /agy-native search on enables it)",
+						? `pi-antigravity-native: ${name} is on (${cost})`
+						: `pi-antigravity-native: ${name} is off (${cost}; /agy-native ${command} on enables it)`,
 					"info",
 				);
 				return;
 			}
 			if (arg !== "on" && arg !== "off") {
-				say("Usage: /agy-native search [on|off]", "warning");
+				say(`Usage: /agy-native ${command} [on|off]`, "warning");
 				return;
 			}
 			const enable = arg === "on";
-			if (callbacks?.search) await callbacks.search.set(enable);
-			else await writeSearchEnabled(manager.home, enable);
-			say(
-				enable
-					? "pi-antigravity-native: google_search on (each search spends Antigravity quota)"
-					: "pi-antigravity-native: google_search off",
-				"info",
-			);
+			if (live) await live.set(enable);
+			else await writeToolEnabled(manager.home, file, enable);
+			say(enable ? `pi-antigravity-native: ${name} on (${cost})` : `pi-antigravity-native: ${name} off`, "info");
 			return;
 		}
 		case "menu":
