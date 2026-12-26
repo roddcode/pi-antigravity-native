@@ -1612,3 +1612,45 @@ test("ACP parallel tools: a turn agy leaves open after its calls is cancelled af
 		{ PI_AGY_PARALLEL_MS: "80", PI_AGY_SETTLE_MS: "80" },
 	);
 });
+
+test("ACP compaction: a continued session agy summarized is replayed from Pi's transcript, a fresh one is kept", async (t) => {
+	if (!hasConversationStore()) return t.skip("node:sqlite is unavailable, so agy's conversation store cannot be read");
+	await withRuntime(async (runtime, home) => {
+		const messages: Message[] = [];
+		const send = async (text: string) => {
+			messages.push({ role: "user", content: text, timestamp: Date.now() });
+			const done = (await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([...messages]), { sessionId: "sess-compact" }))).find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			messages.push(done.message);
+			return (await promptLogEntries(home)).at(-1)!;
+		};
+		const first = await send("CODENAME=quince");
+		const second = await send("[SCENARIO:COMPACTED] go on");
+		assert.equal(second.sid, first.sid);
+		const third = await send("[SCENARIO:COMPACTED] again");
+		assert.notEqual(third.sid, first.sid, "the summarized session is not continued");
+		assert.match(JSON.stringify(third), /CODENAME=quince/, "Pi's own history is sent again");
+		const fourth = await send("last question");
+		assert.equal(fourth.sid, third.sid, "a session summarized while it was being filled is kept: replaying it again would not help");
+	}, fakeWithConversationStore());
+});
+
+test("ACP compaction: agy's own threshold is raised by default, and the user's setting wins", async () => {
+	const seen = async (env: Record<string, string>, poolEnv: Record<string, string> = {}) => {
+		let value: unknown;
+		await withRuntime(
+			async (runtime, home) => {
+				await runtime.pool.discover(false);
+				const log = await readFile(path.join(home, "work", "invocations.log"), "utf8");
+				value = JSON.parse(log.trim().split("\n")[0]!).autoCompact;
+			},
+			{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_INVOCATION_LOG: "invocations.log", ...poolEnv } } },
+			env,
+		);
+		return value;
+	};
+	assert.equal(await seen({}), "95%");
+	assert.equal(await seen({ PI_AGY_AUTO_COMPACT: "400K" }), "400K");
+	assert.equal(await seen({ PI_AGY_AUTO_COMPACT: "off" }), undefined);
+	assert.equal(await seen({}, { AGY_CLI_AUTO_COMPACT_OVERRIDE: "60%" }), "60%");
+});

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { ImageContent, UserMessage } from "@earendil-works/pi-ai";
-import { canonicalMessage, hashChain, hashPrompt, serializeLatest, splitContext } from "../src/transcript.ts";
+import { canonicalMessage, closeOpenCalls, hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "../src/transcript.ts";
 
 const IMAGE: ImageContent = {
 	type: "image",
@@ -64,4 +64,24 @@ test("media-only user message: hashPrompt covers the built ACP text and image bl
 
 	const changed = [{ ...prompt[0] }, { ...prompt[1], data: "AAAA" }];
 	assert.notEqual(hashPrompt(changed), digest);
+});
+
+test("open tool calls: a call without a result is closed as not run, in history and in the next prompt", () => {
+	const assistant = (ids: string[]) => ({ role: "assistant", stopReason: "aborted", content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } })) }) as never;
+	const result = (id: string) => ({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text: `body ${id}` }], isError: false, timestamp: 1 }) as never;
+	const user = (content: string) => ({ role: "user", content, timestamp: 1 }) as never;
+	const messages = [user("one"), assistant(["a", "b"]), result("a"), user("two"), assistant(["c"]), user("three")];
+	const split = splitContext(messages);
+	const closed = closeOpenCalls(split.history, split.latest);
+	const history = serializeHistory(closed.history);
+	assert.match(history, /id="b"[^>]*status="error"/);
+	assert.doesNotMatch(history, /id="a"[^>]*status="error"/);
+	assert.ok(history.indexOf('id="b"') < history.indexOf("two"), "it is closed before the conversation goes on");
+	const latest = serializeLatest(closed.latest).text;
+	assert.match(latest, /id="c"[^>]*status="error"/);
+	assert.ok(latest.indexOf('id="c"') < latest.indexOf("three"));
+	assert.deepEqual([split.history.length, split.latest.length], [5, 1], "Pi's own messages are not changed");
+
+	const complete = splitContext([user("one"), assistant(["a"]), result("a")]);
+	assert.deepEqual(closeOpenCalls(complete.history, complete.latest), { history: complete.history, latest: complete.latest });
 });

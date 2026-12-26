@@ -309,6 +309,10 @@ export class SessionPool {
 				this.#reportFailure(error);
 				throw error;
 			}
+			const childEnv = env ?? process.env;
+			if (this.#config.autoCompact && !childEnv.AGY_CLI_AUTO_COMPACT_OVERRIDE) {
+				env = { ...childEnv, AGY_CLI_AUTO_COMPACT_OVERRIDE: this.#config.autoCompact };
+			}
 			proc = AcpProcess.start({
 				command,
 				args,

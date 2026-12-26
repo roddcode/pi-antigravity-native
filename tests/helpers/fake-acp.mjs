@@ -55,7 +55,7 @@ function conversationSummary(sessionId) {
 }
 
 /** Append the step agy records for a client prompt (this process, or the `--external-prompt` client below). */
-function appendInputStep(sessionId, text) {
+function appendInputStep(sessionId, text, stepType = USER_INPUT_STEP_TYPE) {
 	if (!conversationsDir || !DatabaseSync || !SESSION_ID.test(sessionId)) return false;
 	mkdirSync(conversationsDir, { recursive: true });
 	let db;
@@ -63,7 +63,7 @@ function appendInputStep(sessionId, text) {
 		db = new DatabaseSync(path.join(conversationsDir, `${sessionId}.db`));
 		db.exec("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)");
 		const idx = Number(db.prepare("SELECT COUNT(*) AS n FROM steps").get()?.n ?? 0);
-		db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(idx, USER_INPUT_STEP_TYPE, text);
+		db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(idx, stepType, text);
 		return true;
 	} catch {
 		return false;
@@ -196,7 +196,7 @@ function logInvocation() {
 	const file = process.env.FAKE_ACP_INVOCATION_LOG;
 	if (!file) return;
 	try {
-		appendFileSync(file, `${JSON.stringify({ pid: process.pid })}\n`);
+		appendFileSync(file, `${JSON.stringify({ pid: process.pid, autoCompact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE })}\n`);
 	} catch {
 		// A test aid: a bad path must not change what this fake answers on the protocol.
 	}
@@ -662,6 +662,14 @@ rl.on("line", (line) => {
 				activeCancels.delete(sid);
 				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
 			});
+			return;
+		}
+
+		// agy summarizes the conversation on its own during this turn (an internal CHECKPOINT step).
+		if (latest.includes("[SCENARIO:COMPACTED]")) {
+			appendInputStep(sid, "summary", 23);
+			sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer after a summary." } });
+			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
 			return;
 		}
 

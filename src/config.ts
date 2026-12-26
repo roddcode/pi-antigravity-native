@@ -47,6 +47,9 @@ export interface AgyConfig {
 	settleMs: number;
 	/** How long a reply that already holds a complete tool call may take to add another before its turn is ended. */
 	parallelMs: number;
+	/** Passed to agy as `AGY_CLI_AUTO_COMPACT_OVERRIDE`, so Pi compacts a long conversation before agy summarizes it on
+	 *  its own. A value already set in the environment wins; undefined ("off") keeps agy's default. */
+	autoCompact: string | undefined;
 	/** The agy config root whose user preferences (AI credits) the default account follows: `~/.gemini`, the one the
 	 *  agy CLI itself uses. PI_AGY_FOLLOW_DIR overrides it; "off" disables following. */
 	followDir: string | null;
@@ -76,6 +79,7 @@ export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
 	// Measured on agy 1.6.4: the turn ends about 145 ms after the call.
 	settleMs: 2_000,
 	parallelMs: 250,
+	autoCompact: "95%",
 	keepMs: 7 * 24 * 60 * 60_000,
 	followDir: path.join(os.homedir(), ".gemini"),
 	searchTimeoutMs: 90_000,
@@ -100,6 +104,7 @@ export const CONFIG_ENV_NAMES = [
 	"PI_AGY_PHANTOM_TOKENS",
 	"PI_AGY_SETTLE_MS",
 	"PI_AGY_PARALLEL_MS",
+	"PI_AGY_AUTO_COMPACT",
 	"PI_AGY_KEEP_DAYS",
 	"PI_AGY_FOLLOW_DIR",
 	"PI_AGY_SEARCH_TIMEOUT_SEC",
@@ -114,6 +119,12 @@ function positiveInt(value: string | undefined, fallback: number, scale = 1): nu
 function keepWindow(value: string | undefined): number {
 	const ms = positiveInt(value, DEFAULT_CONFIG.keepMs, 24 * 60 * 60_000);
 	return ms === 0 && (value?.trim() ?? "") !== "" && Number(value) === 0 ? 0 : Math.max(ms, 24 * 60 * 60_000);
+}
+
+function autoCompact(value: string | undefined): string | undefined {
+	const v = value?.trim();
+	if (!v) return DEFAULT_CONFIG.autoCompact;
+	return /^(off|0|false|no|none)$/i.test(v) ? undefined : v;
 }
 
 function followDir(value: string | undefined): string | null {
@@ -142,6 +153,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		phantomTokens: positiveInt(env.PI_AGY_PHANTOM_TOKENS, DEFAULT_CONFIG.phantomTokens),
 		settleMs: positiveInt(env.PI_AGY_SETTLE_MS, DEFAULT_CONFIG.settleMs),
 		parallelMs: positiveInt(env.PI_AGY_PARALLEL_MS, DEFAULT_CONFIG.parallelMs),
+		autoCompact: autoCompact(env.PI_AGY_AUTO_COMPACT),
 		// At least one day when enabled: shorter would race sessions still pooled (tool TTL 30 min) on POSIX.
 		keepMs: keepWindow(env.PI_AGY_KEEP_DAYS),
 		// Under node:test (NODE_TEST_CONTEXT) nothing is read from the user's real ~/.gemini unless a test asks for it.

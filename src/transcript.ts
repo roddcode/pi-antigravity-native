@@ -202,6 +202,32 @@ export function serializeHistory(history: readonly Message[]): string {
 	return [HISTORY_HEADING, ...blocks].join("\n\n");
 }
 
+const NOT_RUN = "No result: this call was interrupted before it returned. Do not assume that it ran.";
+
+/** Give every tool call that never got a result (an aborted or failed turn) an explicit one, right where the
+ *  conversation goes on. For the text sent to agy only: Pi's messages and their hash chain stay as they are. */
+export function closeOpenCalls(history: readonly Message[], latest: readonly Message[]): { history: Message[]; latest: Message[] } {
+	const open = new Map<string, string>();
+	const close = (messages: readonly Message[], atEnd: boolean): Message[] => {
+		const out: Message[] = [];
+		const flush = (): void => {
+			for (const [toolCallId, toolName] of open) {
+				out.push({ role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: NOT_RUN }], isError: true, timestamp: 0 });
+			}
+			open.clear();
+		};
+		for (const message of messages) {
+			if (message.role === "toolResult") open.delete(message.toolCallId);
+			else if (message.role !== "system") flush();
+			out.push(message);
+			if (message.role === "assistant") for (const block of message.content) if (block.type === "toolCall") open.set(block.id, block.name);
+		}
+		if (atEnd) flush();
+		return out;
+	};
+	return { history: close(history, false), latest: close(latest, true) };
+}
+
 function renderSystemDelta(message: SystemMessage): string {
 	const parts: string[] = [];
 	const text =

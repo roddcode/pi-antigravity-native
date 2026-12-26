@@ -22,7 +22,7 @@ import { estimateContextTokens, estimateMessageTokens } from "./estimate.ts";
 import { buildQuotaHeaders, getCachedQuota } from "./quota.ts";
 import { PERMISSION_DENIED_UPDATE } from "./acp/connection.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpUpdate, AcpUsage } from "./acp/types.ts";
-import { readBackendAttempts, stepCount, type BackendAttempt } from "./conversation-store.ts";
+import { compactedSince, readBackendAttempts, stepCount, type BackendAttempt } from "./conversation-store.ts";
 import {
 	AgyError,
 	agyErrorDiagnostic,
@@ -46,7 +46,7 @@ import { SystemMessageFilter } from "./system-message.ts";
 import type { AgyRuntime } from "./runtime.ts";
 import type { Lease, LeaseOutcome, SessionPool, SessionRequest } from "./session-pool.ts";
 import { makeToolCallId, PROTOCOL_REVISION, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
-import { hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
+import { closeOpenCalls, hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
 import { mapNativeCall } from "./native-tools.ts";
 
 const HISTORY_URI = "pi://conversation.md";
@@ -912,6 +912,11 @@ async function run(
 			// agy received a prompt pi's transcript does not contain: closing this conversation and forgetting its record is
 			// what makes the next turn replay the real history instead of continuing from rewritten context.
 			outcome = { reusable: false, dropRecord: true };
+		} else if (lease.reused && lease.geminiDir && turn.fromStep !== undefined && (await compactedSince(lease.geminiDir, lease.acpSessionId, turn.fromStep))) {
+			// agy replaced part of this conversation with its own summary. Replay Pi's history into a new session instead of
+			// continuing from it. A session summarized while it was being filled is kept: another replay would end the same.
+			runtime.trace("turn: agy summarized this conversation on its own; the next turn replays Pi's history");
+			outcome = { reusable: false, dropRecord: true };
 		} else if (answered || awaitingTool) {
 			outcome = { reusable: true, chain: hashChain(parts, [...messages, output]), awaitingTool };
 		}
@@ -1016,10 +1021,11 @@ function buildPrompt(
 	inlineSystem?: string,
 ): AcpContentBlock[] {
 	const features = runtime.features;
-	const latest = serializeLatest(split.latest, { includeSystemDeltas: reused });
+	const sent = closeOpenCalls(split.history, split.latest);
+	const latest = serializeLatest(sent.latest, { includeSystemDeltas: reused });
 	const latestText = latest.text.trim() ? latest.text : "(continue)";
 	const blocks: AcpContentBlock[] = [];
-	let history = !reused && split.history.length > 0 ? serializeHistory(split.history) : "";
+	let history = !reused && split.history.length > 0 ? serializeHistory(sent.history) : "";
 	if (inlineSystem) {
 		history = [`# Instructions (pi system prompt and tool protocol)\n\n${inlineSystem}`, history].filter(Boolean).join("\n\n---\n\n");
 	}

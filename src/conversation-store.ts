@@ -63,6 +63,18 @@ export async function stepCount(geminiDir: string, sessionId: string): Promise<n
 	return (await readConversationSteps(geminiDir, sessionId))?.steps;
 }
 
+/** agy's `steps.step_type` for a summary it made of the conversation on its own (seen in agy 1.6.4 stores). */
+const COMPACTION_STEP_TYPE = 23;
+
+/** True when agy summarized this conversation on its own after the first `fromStep` recorded steps. Read-only. */
+export async function compactedSince(geminiDir: string, sessionId: string, fromStep: number): Promise<boolean> {
+	if (!SESSION_ID.test(sessionId)) return false;
+	const file = conversationDbPath(geminiDir, sessionId);
+	if (!(await fileExists(file))) return false;
+	const read = await runSqliteQuery<{ steps: number; promptsSince: number }>({ op: "steps", file, fromStep, stepType: COMPACTION_STEP_TYPE, busyTimeoutMs: STEPS_BUSY_TIMEOUT_MS });
+	return (read?.promptsSince ?? 0) > 0;
+}
+
 /** agy's failed backend attempts in this conversation after the first `fromStep` recorded steps, oldest first. Read-only. */
 async function readErrorRows(
 	geminiDir: string,
