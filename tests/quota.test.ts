@@ -858,6 +858,8 @@ test("fetchQuota: a failed or timed-out extra-account reader is never cached and
 		const signals: Array<AbortSignal | undefined> = [];
 		const report = parseUsageMarkdown(ACCOUNT_USAGE_TEXT);
 		let step = 0;
+		// The query timer does not keep a process alive on its own; inside Pi the host does. Node 22 ends the test without it.
+		const host = setInterval(() => undefined, 1_000);
 		const opts = extraOptions(fake, "reader-failure", {
 			readAccountUsage: async (signal?: AbortSignal) => {
 				step += 1;
@@ -880,6 +882,7 @@ test("fetchQuota: a failed or timed-out extra-account reader is never cached and
 			assert.equal(step, 3, "the failure was not cached so the next call asked again");
 			assert.equal(getCachedQuota(opts), report);
 		} finally {
+			clearInterval(host);
 			setCachedQuota(undefined, opts);
 		}
 	});
