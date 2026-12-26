@@ -19,6 +19,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { estimateContextTokens, estimateMessageTokens } from "./estimate.ts";
+import { quotaOptionsFor } from "./account-usage.ts";
 import { buildQuotaHeaders, getCachedQuota } from "./quota.ts";
 import { PERMISSION_DENIED_UPDATE } from "./acp/connection.ts";
 import type { AcpContentBlock, AcpPromptResult, AcpUpdate, AcpUsage } from "./acp/types.ts";
@@ -1234,7 +1235,7 @@ async function runTurn(
 			try {
 				if (!responseReported && onResponse) {
 					responseReported = true;
-					const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
+					const quota = getCachedQuota(quotaOptionsFor(runtime));
 					await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 				}
 				if (onProviderStreamEvent) {
@@ -1323,7 +1324,7 @@ async function runTurn(
 		}
 		if (!responseReported && onResponse) {
 			responseReported = true;
-			const quota = getCachedQuota({ command: runtime.config.command, geminiDir: runtime.account ? runtime.stateDir : undefined, authMode: runtime.authMode });
+			const quota = getCachedQuota(quotaOptionsFor(runtime));
 			await onResponse({ status: 200, headers: buildQuotaHeaders(quota, model.id) }, model);
 		}
 		if (first.result.stopReason === "end_turn") lease.markTurnCompleted();

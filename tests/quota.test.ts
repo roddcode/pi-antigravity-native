@@ -21,7 +21,9 @@ import {
 	QuotaAlertTracker,
 	type QuotaSpawn,
 	type QuotaSpawnOptions,
+	type FetchQuotaOptions,
 } from "../src/quota.ts";
+import { parseUsageMarkdown } from "../src/account-usage.ts";
 import { detectHost, isGentleShellHost, sanitizePath } from "../src/doctor.ts";
 
 // Fake `agy usage --json` driven by the environment of the quota subprocess: a real child process, so exit status,
@@ -715,4 +717,170 @@ test("QuotaAlertTracker: warns once per downward threshold transition and resets
 	tracker.reset("default");
 	assert.match(tracker.evaluate("default", lowSnap) ?? "", /quota low/i);
 	assert.equal(tracker.evaluate("work", lowSnap), undefined);
+});
+
+const ACCOUNT_USAGE_TEXT = `### Session
+- Context: 0 / 1048576 tokens (0%)
+- Total tokens: 0
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 16% (resets 2026-12-28 13:28 -05)
+  - Five Hour Limit Remaining: 100% (resets 2026-12-26 17:01 -05)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 87% (resets 2027-01-01 22:03 -05)
+  - Five Hour Limit Remaining: 100%`;
+
+function extraOptions(fake: FakeAgy, name: string, extra: Partial<FetchQuotaOptions> = {}): FetchQuotaOptions {
+	return {
+		command: fake.command,
+		geminiDir: path.join(os.tmpdir(), `agy-extra-${name}`),
+		authMode: "google",
+		spawn: fake.spawn,
+		...extra,
+	};
+}
+
+test("fetchQuota: an extra Google account reads /usage through its reader instead of spawning agy usage", async () => {
+	await withFakeAgy(async (fake) => {
+		const report = parseUsageMarkdown(ACCOUNT_USAGE_TEXT);
+		let calls = 0;
+		const opts = extraOptions(fake, "work-reader", {
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.9 }]) },
+			readAccountUsage: async () => {
+				calls += 1;
+				return report;
+			},
+		});
+		try {
+			const got = await fetchQuota(opts);
+			assert.equal(got, report);
+			assert.equal(calls, 1);
+			assert.deepEqual(fake.spawns, [], "no agy usage subprocess is spawned for the extra account");
+			assert.equal(
+				formatQuotaReport(got, "agy-work").split("\n")[0],
+				"pi-antigravity-native quota · agy-work (reported by /usage in the account's own agy)",
+			);
+			assert.equal(getCachedQuota(opts), report);
+			const defaultReport = parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.42 }]));
+			assert.equal(formatQuotaReport(defaultReport).split("\n")[0], "pi-antigravity-native quota · agy (reported by agy usage --json)");
+		} finally {
+			setCachedQuota(undefined, opts);
+		}
+	});
+});
+
+test("fetchQuota: extra accounts keep separate cached numbers and an API-key extra account stays unavailable", async () => {
+	await withFakeAgy(async (fake) => {
+		const first = extraOptions(fake, "account-a", { readAccountUsage: async () => parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.11 }])) });
+		const second = extraOptions(fake, "account-b", { readAccountUsage: async () => parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.22 }])) });
+		const defaultOpts = {
+			command: fake.command,
+			env: { QUOTA_FAKE_MODE: "ok", QUOTA_FAKE_PAYLOAD: usagePayload([{ window: "5h", fraction: 0.33 }]) },
+			spawn: fake.spawn,
+		};
+		let apiCalls = 0;
+		const apiKey = extraOptions(fake, "api-account", {
+			authMode: "api-key",
+			readAccountUsage: async () => {
+				apiCalls += 1;
+				return parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.44 }]));
+			},
+		});
+		try {
+			const [a, b, d] = await Promise.all([fetchQuota(first), fetchQuota(second), fetchQuota(defaultOpts)]);
+			assert.equal(a.groups[0]!.buckets[0]!.remainingFraction, 0.11);
+			assert.equal(b.groups[0]!.buckets[0]!.remainingFraction, 0.22);
+			assert.equal(d.groups[0]!.buckets[0]!.remainingFraction, 0.33);
+			assert.equal(getCachedQuota(first)?.groups[0]!.buckets[0]!.remainingFraction, 0.11);
+			assert.equal(getCachedQuota(second)?.groups[0]!.buckets[0]!.remainingFraction, 0.22);
+			assert.equal(getCachedQuota(extraOptions(fake, "account-a", { readAccountUsage: first.readAccountUsage })), a);
+			assert.equal(getCachedQuota(extraOptions(fake, "account-c", { readAccountUsage: first.readAccountUsage })), undefined);
+			assert.equal(fake.spawns.length, 1, "only the default account spawned agy usage");
+
+			await assert.rejects(fetchQuota(apiKey), /quota unavailable/);
+			assert.equal(apiCalls, 0, "the reader is never invoked for an API-key account");
+			const sample = parseQuotaJson(usagePayload([{ window: "5h", fraction: 0.5 }]));
+			setCachedQuota(sample, apiKey);
+			assert.equal(getCachedQuota(apiKey), undefined);
+		} finally {
+			setCachedQuota(undefined, first);
+			setCachedQuota(undefined, second);
+			setCachedQuota(undefined, apiKey);
+			setCachedQuota(undefined, defaultOpts);
+		}
+	});
+});
+
+test("fetchQuota: one extra-account consumer's abort never reaches the shared reader or cancels the other consumer", async () => {
+	await withFakeAgy(async (fake) => {
+		let calls = 0;
+		let seenSignal: AbortSignal | undefined;
+		let release: (report: ReturnType<typeof parseQuotaJson>) => void = () => undefined;
+		const readAccountUsage = (signal?: AbortSignal) => {
+			calls += 1;
+			seenSignal = signal;
+			return new Promise<ReturnType<typeof parseQuotaJson>>((resolve) => {
+				release = resolve;
+			});
+		};
+		const base = extraOptions(fake, "shared-abort", { readAccountUsage });
+		try {
+			const controller = new AbortController();
+			const aborting = fetchQuota({ ...base, signal: controller.signal });
+			const patient = fetchQuota({ ...base });
+			await sleep(40);
+			assert.equal(calls, 1);
+			assert.ok(seenSignal);
+			const sharedSignal = seenSignal;
+			assert.notEqual(sharedSignal, controller.signal, "the shared query receives no consumer signal");
+			assert.equal(sharedSignal.aborted, false);
+
+			controller.abort();
+			await assert.rejects(aborting, /quota query aborted/);
+			assert.equal(sharedSignal.aborted, false, "one consumer's abort leaves the query alive");
+			assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+
+			release(parseUsageMarkdown(ACCOUNT_USAGE_TEXT));
+			const report = await patient;
+			assert.equal(report.groups[0]!.buckets[0]!.remainingFraction, 0.16);
+			assert.equal(calls, 1, "both consumers shared one reader call");
+			assert.deepEqual(fake.spawns, []);
+			assert.equal(getCachedQuota(base), report);
+		} finally {
+			setCachedQuota(undefined, base);
+		}
+	});
+});
+
+test("fetchQuota: a failed or timed-out extra-account reader is never cached and a retry can succeed", async () => {
+	await withFakeAgy(async (fake) => {
+		const signals: Array<AbortSignal | undefined> = [];
+		const report = parseUsageMarkdown(ACCOUNT_USAGE_TEXT);
+		let step = 0;
+		const opts = extraOptions(fake, "reader-failure", {
+			readAccountUsage: async (signal?: AbortSignal) => {
+				step += 1;
+				signals.push(signal);
+				if (step === 1) throw new Error("usage peer failed");
+				if (step === 2) return await new Promise<never>(() => undefined);
+				return report;
+			},
+		});
+		try {
+			await assert.rejects(fetchQuota(opts), /usage peer failed/);
+			assert.equal(getCachedQuota(opts), undefined);
+
+			await assert.rejects(fetchQuota({ ...opts, timeoutMs: 80 }), /timed out/);
+			assert.equal(getCachedQuota(opts), undefined, "a timed-out account usage is not cached");
+			assert.equal(signals[1]?.aborted, true, "the reader's own timeout signal is aborted");
+
+			const recovered = await fetchQuota(opts);
+			assert.equal(recovered, report);
+			assert.equal(step, 3, "the failure was not cached so the next call asked again");
+			assert.equal(getCachedQuota(opts), report);
+		} finally {
+			setCachedQuota(undefined, opts);
+		}
+	});
 });

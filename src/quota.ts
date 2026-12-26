@@ -1,12 +1,12 @@
-// Subscription quota query via `agy usage --json`. That subcommand is free: measured on agy 1.5.25 it runs no turn
-// (`num_turns: 0`, `total_tokens: 0`) and still answers while the quota is exhausted. `--print /usage` is never used:
-// it spends a turn and fails with 429 exactly when the quota is gone. Returns per-group 5h and weekly remaining
-// fractions + reset timestamps. Cached with a short TTL and deduplicated across concurrent calls.
+// Subscription quota for one Antigravity account. The default Google account uses the free `agy usage --json`
+// subcommand: measured on agy 1.5.25 it runs no turn (`num_turns: 0`, `total_tokens: 0`) and still answers while the
+// quota is exhausted. An extra Google account has its own `--gemini-dir` and token storage, which `agy usage` cannot
+// address (it rejects `--gemini-dir`); it reads its own quota with `/usage` over its own `agy acp` process through an
+// injected reader (see src/account-usage.ts), gated on agy announcing the command and refused if a model turn or tool
+// call answers. An API-key account has no subscription quota. Returns per-group 5h and weekly remaining fractions +
+// reset timestamps. Cached with a short TTL and deduplicated across concurrent calls, keyed per account and mode.
 //
-// A report describes exactly one account: the machine's default Google login, which agy keeps in the OS keyring and
-// which is the account the default ACP runtime serves. `agy usage` accepts no `--gemini-dir` (it rejects the flag), so
-// an extra account and an API-key account cannot be scoped at all; they stay unavailable instead of showing somebody
-// else's numbers. No path is invented for them.
+// A report describes exactly one account; no account's numbers are ever published under another account or mode.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { findAgyCommand } from "./acp/command.ts";
@@ -35,6 +35,8 @@ export interface QuotaGroup {
 
 export interface QuotaReport {
 	source: "reported";
+	/** Which reader produced the report when it is not the default `agy usage --json` subcommand. */
+	sourceLabel?: string;
 	fetchedAt: number;
 	groups: QuotaGroup[];
 }
@@ -162,10 +164,17 @@ const defaultSpawn: QuotaSpawn = (executable, args, options) => spawn(executable
 export interface FetchQuotaOptions {
 	command?: string;
 	/** Account identity, never an agy flag: absent for the default (keyring) account, the extra account's own state
-	 *  dir otherwise. `agy usage --json` rejects `--gemini-dir`, so this value only tells two accounts apart. */
+	 *  dir otherwise. `agy usage --json` rejects `--gemini-dir`, so this value separates accounts in the cache and
+	 *  tells the reader path apart from the default keyring query. */
 	geminiDir?: string;
 	/** The account's sign-in mode. Omitted means Google, the only mode a subscription report can describe. */
 	authMode?: AuthMode;
+	/** The Google account expected behind an extra account. Part of the identity: after a new sign-in, a report of the
+	 *  previous Google account must not answer. */
+	email?: string;
+	/** Reads an extra Google account's own `/usage` over its own `agy acp` runtime, instead of spawning `agy usage`.
+	 *  Only consulted when `geminiDir` is set and `authMode` is Google. */
+	readAccountUsage?: (signal?: AbortSignal) => Promise<QuotaReport>;
 	env?: Record<string, string>;
 	timeoutMs?: number;
 	signal?: AbortSignal;
@@ -173,18 +182,19 @@ export interface FetchQuotaOptions {
 	spawn?: QuotaSpawn;
 }
 
-/** Why this account's subscription quota cannot be reported, or undefined when `agy usage --json` describes it.
+/** Why this account's subscription quota cannot be reported, or undefined when a reader or the free subcommand
+ *  describes it.
  *
- *  The subcommand always reads the machine's default Google sign-in from agy's keyring. An extra account is an agy
- *  process with its own `--gemini-dir` and the FILE_STORAGE_ENV marker, and an API-key account is a different ACP auth
- *  method in a different agy dir; `agy usage` can address neither, so a report for them would be the default account's
- *  quota wearing their name. Unavailable is the honest answer. */
+ *  `agy usage --json` always reads the machine's default Google sign-in from agy's keyring. An extra Google account
+ *  needs its own `/usage` reader (its own agy process with `--gemini-dir`); without one its report would be the
+ *  default account's quota wearing its name. An API-key account is a different ACP auth method with no subscription
+ *  quota at all, with or without a reader. */
 export function quotaUnavailableReason(opts: FetchQuotaOptions = {}): string | undefined {
-	if (opts.geminiDir) {
-		return "`agy usage --json` cannot be scoped to an extra account (it accepts no --gemini-dir), so its report would describe the machine's default Google login";
-	}
 	if ((opts.authMode ?? "google") === "api-key") {
 		return "an API-key account has no subscription quota; `agy usage --json` would report the machine's default Google login instead";
+	}
+	if (opts.geminiDir && typeof opts.readAccountUsage !== "function") {
+		return "`agy usage --json` cannot be scoped to an extra account (it accepts no --gemini-dir), so its report would describe the machine's default Google login";
 	}
 	return undefined;
 }
@@ -199,7 +209,7 @@ const lastWriteSeqByKey = new Map<string, number>();
 /** Everything that decides which account a report belongs to (command, account, sign-in mode). One account's report
  *  can never answer another account's request, including the other sign-in mode of the same account. */
 function cacheKey(opts: FetchQuotaOptions): string {
-	return `${opts.command ?? "agy"}::${opts.geminiDir ?? "default"}::${opts.authMode ?? "google"}`;
+	return `${opts.command ?? "agy"}::${opts.geminiDir ?? "default"}::${opts.authMode ?? "google"}::${opts.email?.toLowerCase() ?? ""}`;
 }
 
 /** Do two requests describe the same account and sign-in mode? A report fetched for one identity must never be
@@ -282,7 +292,34 @@ function abortableView<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> 
 	});
 }
 
+async function runAccountUsage(
+	opts: FetchQuotaOptions,
+	read: (signal?: AbortSignal) => Promise<QuotaReport>,
+): Promise<QuotaReport> {
+	const timeoutMs = opts.timeoutMs ?? QUOTA_TIMEOUT_MS;
+	const controller = new AbortController();
+	const timedOutError = new Error(`account usage timed out after ${timeoutMs}ms`);
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			controller.abort(timedOutError);
+			reject(timedOutError);
+		}, timeoutMs);
+		timer.unref();
+	});
+	try {
+		// The shared query owns this timeout signal; no individual consumer's signal is ever passed to the reader.
+		const report = await Promise.race([read(controller.signal), timeout]);
+		return report.sourceLabel === undefined ? { ...report, sourceLabel: "/usage in the account's own agy" } : report;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
 async function runQuery(opts: FetchQuotaOptions): Promise<QuotaReport> {
+	if (opts.geminiDir && (opts.authMode ?? "google") === "google" && opts.readAccountUsage) {
+		return runAccountUsage(opts, opts.readAccountUsage);
+	}
 	const command = opts.command ?? "agy";
 	const exe = await findAgyCommand(command);
 	if (!exe) throw new Error(`agy executable not found (${command})`);
@@ -343,8 +380,9 @@ async function runQuery(opts: FetchQuotaOptions): Promise<QuotaReport> {
 	return parseQuotaJson(stdout);
 }
 
-/** Fetch live subscription quota via `agy usage --json` for the single account the subcommand can address.
- *  Deduplicates concurrent spawns for the same query key; each caller keeps its own abortable view. */
+/** Fetch live subscription quota for one account: the default's free `agy usage --json`, or an extra Google
+ *  account's own `/usage` reader. Deduplicates concurrent queries for the same query key; each caller keeps its own
+ *  abortable view. */
 export async function fetchQuota(opts: FetchQuotaOptions = {}): Promise<QuotaReport> {
 	const unavailable = quotaUnavailableReason(opts);
 	if (unavailable) throw new Error(`quota unavailable: ${unavailable}`);
@@ -417,7 +455,8 @@ export function buildQuotaHeaders(report: QuotaReport | undefined, modelId?: str
 
 /** Render a concise, sanitized human-readable quota report for `/agy-native quota`. */
 export function formatQuotaReport(report: QuotaReport, label = "agy"): string {
-	const lines = [`pi-antigravity-native quota · ${label} (reported by agy usage --json)`];
+	const source = report.sourceLabel ?? "agy usage --json";
+	const lines = [`pi-antigravity-native quota · ${label} (reported by ${source})`];
 	for (const g of report.groups) {
 		lines.push(`  ${g.name}`);
 		for (const b of g.buckets) {

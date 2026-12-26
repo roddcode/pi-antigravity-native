@@ -5,6 +5,7 @@ import { formatFeatureReport } from "./compat/features.ts";
 import { historyRewriteHookCount } from "./pi-context-hook.ts";
 import { describeModels, toPiModels } from "./model-catalog.ts";
 import { describeError } from "./errors.ts";
+import { quotaOptionsFor } from "./account-usage.ts";
 import { getCachedQuota } from "./quota.ts";
 import type { AgyRuntime } from "./runtime.ts";
 import { maskEmail, providerIdFor } from "./accounts.ts";
@@ -108,11 +109,7 @@ export async function buildDoctor(runtime: AgyRuntime, options: DoctorOptions = 
 		else if (usage.activeSources.length === 0) lines.push("usage-source: none registered (hydrated; quota unaddressable)");
 		else lines.push(`usage-source: registered for ${[...new Set(usage.activeSources)].sort().join(", ")} (hydrated)`);
 	}
-	const cachedQuota = getCachedQuota({
-		command: runtime.config.command,
-		geminiDir: account ? runtime.stateDir : undefined,
-		authMode: runtime.authMode,
-	});
+	const cachedQuota = getCachedQuota(quotaOptionsFor(runtime));
 	if (cachedQuota) {
 		const summary = cachedQuota.groups
 			.map((g) => {
