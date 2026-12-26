@@ -48,7 +48,7 @@ import type { AgyRuntime } from "./runtime.ts";
 import type { Lease, LeaseOutcome, SessionPool, SessionRequest } from "./session-pool.ts";
 import { makeToolCallId, PROTOCOL_REVISION, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
 import { closeOpenCalls, hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
-import { mapNativeCall } from "./native-tools.ts";
+import { asksPermission, mapNativeCall } from "./native-tools.ts";
 
 const HISTORY_URI = "pi://conversation.md";
 /** Final user prompt text rides as an embedded resource when it starts with `/`, so agy keeps it in the data plane. */
@@ -165,6 +165,9 @@ export function isBackendCacheMiss(usage: AcpUsage | undefined, newInputTokens =
 	return heldPrefix >= CACHE_MISS_MIN_PROMPT && cached < 0.3 * heldPrefix;
 }
 
+/** How long to wait for another native call of the same reply. On agy 1.6.4 three arrived within 2 ms. */
+const NATIVE_BATCH_MS = 50;
+
 type OpenKind = "text" | "thinking";
 
 /** Turns agent text/thought chunks into pi content blocks and stream events. */
@@ -188,6 +191,9 @@ class Translator {
 	toolNames: ReadonlySet<string> = new Set();
 	/** agy's session cwd (the bridge's private work dir): native paths under it are rebased onto pi's cwd. */
 	workDir: string | undefined;
+	/** Every call so far is a native one agy asks permission for: another such call of the same reply may join them. */
+	nativeOpen = false;
+	readonly #nativeIds = new Set<string>();
 	/** Native agy tool calls seen this request (names), for the trace. */
 	readonly nativeCalls: string[] = [];
 	/** agy's latest "⚠ API error (attempt N)" notice. Never shown as model text. */
@@ -300,8 +306,12 @@ class Translator {
 						? update.title
 						: "";
 		const name = raw.replace(/^(?:functions|default_api|tools)\./, "");
+		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
+		// agy announces a call again while it asks for permission.
+		if (acpToolCallId && this.#nativeIds.has(acpToolCallId)) return true;
 		this.nativeCalls.push(name || "?");
-		if (this.toolCalled || !this.#parseTools || !name) return false;
+		if (this.toolCalled && !(this.nativeOpen && !this.callsClosed && asksPermission(name))) return false;
+		if (!this.#parseTools || !name) return false;
 		const mapped = mapNativeCall(name, update.rawInput ?? update.args, this.toolNames, this.workDir);
 		if (!mapped) return false;
 		// Text the model wrote before the call stays, including what the parser still held for lookahead; a half-written
@@ -309,9 +319,10 @@ class Translator {
 		for (const event of this.#parser.end()) if (event.type === "text") this.#answer(event.text);
 		this.#flushAnswer();
 		this.#parser = new ToolCallStreamParser();
-		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
+		if (acpToolCallId) this.#nativeIds.add(acpToolCallId);
 		this.#toolCall({ id: acpToolCallId ?? makeToolCallId(), name: mapped.name, arguments: mapped.arguments, raw: "" });
-		this.callsClosed = true;
+		this.nativeOpen = asksPermission(name);
+		if (!this.nativeOpen) this.callsClosed = true;
 		return true;
 	}
 
@@ -1086,7 +1097,9 @@ async function runTurn(
 	 *  still being written keeps the window open; the silence and total timeouts still apply to it. */
 	const waitForMoreCalls = (): void => {
 		if (cancelReason || settled) return;
-		const wait = Math.max(settleMs, runtime.config.parallelMs);
+		// agy announces the native calls of one reply together, so these need a much shorter window than written blocks.
+		const more = translator.nativeOpen ? Math.min(runtime.config.parallelMs, NATIVE_BATCH_MS) : runtime.config.parallelMs;
+		const wait = Math.max(settleMs, more);
 		if (translator.callsClosed || (wait <= 0 && !translator.callPending)) return requestCancel("tool");
 		if (settleTimer) clearTimeout(settleTimer);
 		settleTimer = setTimeout(() => (translator.callPending ? waitForMoreCalls() : requestCancel("tool")), Math.max(wait, 50)); // an open block is re-checked, never polled in a tight loop
@@ -1201,7 +1214,8 @@ async function runTurn(
 				receivedModelUpdate = true;
 				stopBackendTimer();
 				if (cancelReason) break;
-				if (settleTimer || translator.nativeCall(update)) requestCancel("tool");
+				if (translator.nativeCall(update)) waitForMoreCalls();
+				else if (settleTimer) requestCancel("tool");
 				break;
 			case PERMISSION_DENIED_UPDATE:
 				// A native tool that needed approval was denied. Visible in traces only.

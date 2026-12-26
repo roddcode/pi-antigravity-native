@@ -210,6 +210,14 @@ function mapRaw(
 	}
 }
 
+/** Native tools agy asks permission for before running them, under the bridge's strict settings (recorded on agy 1.5.20
+ *  and 1.6.4). The bridge refuses each request, so waiting a moment for more of these calls lets nothing run. */
+const ASKING_TOOLS: ReadonlySet<string> = new Set(["read_file", "view_file", "write_file", "write_to_file", "edit_file", "replace_file_content", "run_command"]);
+
+export function asksPermission(nativeName: string): boolean {
+	return ASKING_TOOLS.has(nativeName);
+}
+
 /** One line for the tool protocol: why agy's own tools must not be used here (the default agent still lists them). */
 export const NATIVE_TOOLS_NOTE =
 	"- Your built-in functions (read_file, write_file, edit_file, run_command, search_web, invoke_subagent, define_subagent, manage_subagents, manage_task, schedule, run_workflow, swarm, send_message, update_steps, ask_question) are disabled in this session: never call them. Use only the pi tools listed below, through the protocol.\n- To delegate work to a subagent, call pi's Agent tool when it is listed below: pi's agent types exist only there, and invoke_subagent cannot find them.";

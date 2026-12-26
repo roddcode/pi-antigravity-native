@@ -1550,6 +1550,39 @@ const parallelTurn = async (runtime: AgyRuntime, mode: string) => {
 	return { user, events, message: done.message, calls };
 };
 
+test("ACP parallel tools: native calls of one reply all reach Pi once, and the refused turn ends by itself", async () => {
+	const turn = async (runtime: AgyRuntime, mode: string) => {
+		const message = { role: "user" as const, content: `[SCENARIO:NATIVE_BATCH_${mode}]`, timestamp: Date.now() };
+		const tool = (name: string) => ({ name, description: name, parameters: { type: "object", properties: {} } });
+		const system = { role: "system", content: "Work.", toolsAdded: [tool("read"), tool("Agent")], timestamp: 1 } as unknown as Message;
+		const done = (await collectEvents(makeStreamAgy(runtime)(MODEL, ctx([system, message]), { sessionId: `sess-native-${mode}` }))).find((event) => event.type === "done");
+		assert.ok(done && done.type === "done", mode);
+		assert.equal(done.reason, "toolUse", mode);
+		return done.message;
+	};
+	await withRuntime(async (runtime) => {
+		const message = await turn(runtime, "READS");
+		assert.deepEqual(
+			message.content.map((block) => (block.type === "toolCall" ? [block.id, block.name, block.arguments] : block)),
+			[1, 2, 3].map((n) => [`call_batch_${n}`, "read", { path: `file${n}.md` }]),
+		);
+		assert.equal(message.rawStopReason, "end_turn", "so agy caches the session from its first tool turn");
+	});
+	await withRuntime(async (runtime) => {
+		const message = await turn(runtime, "THEN_TALK");
+		assert.equal(message.content.length, 3, "nothing after the calls is kept");
+		assert.equal(message.rawStopReason, "cancelled");
+	});
+	await withRuntime(async (runtime) => {
+		await runtime.pool.discover(false);
+		const started = Date.now();
+		const message = await turn(runtime, "SUBAGENT");
+		assert.deepEqual(message.content.map((block) => (block.type === "toolCall" ? block.name : block.type)), ["Agent"]);
+		assert.equal(message.rawStopReason, "cancelled", "agy runs this one without asking, so it is stopped at once");
+		assert.ok(Date.now() - started < 1_500);
+	});
+});
+
 test("ACP parallel tools: every call of one reply reaches Pi, and their results continue the same session", async () => {
 	for (const mode of ["BATCH", "CHUNKED"]) {
 		await withRuntime(

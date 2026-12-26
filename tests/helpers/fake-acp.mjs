@@ -815,6 +815,40 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		// Several native calls of one reply, as recorded on agy 1.6.4: announced within milliseconds, announced again as
+		// pending while each asks for permission, then the turn ends by itself once every request was refused.
+		const nativeBatch = /\[SCENARIO:NATIVE_BATCH_(READS|THEN_TALK|SUBAGENT)\]/.exec(text)?.[1];
+		if (nativeBatch) {
+			const announce = (n, status) => sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: `call_batch_${n}`, name: "read_file", status, rawInput: { Path: `file${n}.md` } });
+			activeCancels.set(sid, () => {
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			if (nativeBatch === "SUBAGENT") {
+				sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_agent", name: "invoke_subagent", rawInput: { Prompt: "look", TypeName: "self" } });
+				announce(1, "in_progress");
+				return;
+			}
+			for (const n of [1, 2, 3]) announce(n, "in_progress");
+			if (nativeBatch === "THEN_TALK") {
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The files say hello." } });
+				announce(4, "in_progress");
+				return;
+			}
+			void Promise.all([3, 1, 2].map((n) => {
+				announce(n, "pending");
+				return requestClient("session/request_permission", {
+					sessionId: sid,
+					toolCall: { toolCallId: `call_batch_${n}`, name: "read_file" },
+					options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+				}).then((reply) => logEvent({ event: "permission_reply", result: reply.result ?? null }));
+			})).then(() => {
+				if (!activeCancels.delete(sid)) return;
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			});
+			return;
+		}
+
 		if (text.includes("[SCENARIO:NATIVE_TOOL]")) {
 			sendUpdate(sid, {
 				sessionUpdate: "tool_call",
