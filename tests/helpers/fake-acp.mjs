@@ -1,6 +1,6 @@
 // Cross-platform fake `agy acp` server (NDJSON JSON-RPC 2.0 over stdio) for deterministic integration tests.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import readline from "node:readline";
@@ -431,6 +431,75 @@ rl.on("line", (line) => {
 				content: { type: "text", text: `Echo sid=${sid} text=${latest.replace(/\s+/g, " ").slice(0, 300)}` },
 			});
 			send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+			return;
+		}
+
+		// agy's image-generator subagent: one invoke_subagent call, then a file in the session's own artifact folder.
+		const imageMode = /\[SCENARIO:IMAGE_([A-Z_]+)\]/.exec(latest)?.[1];
+		if (imageMode) {
+			const call = (toolCallId, name, args, status) => sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId, name, args, status, kind: "other" });
+			const say = (text) => sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+			const end = () => send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+			const save = (name, bytes) => {
+				const dir = path.join(geminiDir, "antigravity-cli", "brain", sid);
+				mkdirSync(dir, { recursive: true });
+				writeFileSync(path.join(dir, name), bytes);
+			};
+			const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`fake jpeg ${sid}`)]);
+			const references = JSON.parse(/^Set ImagePaths to exactly: (\[.*\])\r?$/m.exec(latest)?.[1] ?? "[]");
+			logEvent({ event: "image_turn", mode: imageMode, prompt: latest, references, bytes: references.map((file) => readFileSync(file).toString("latin1")) });
+			activeCancels.set(sid, () => {
+				activeCancels.delete(sid);
+				logEvent({ event: "image_cancelled" });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+			});
+			call("call_image", "invoke_subagent", { TypeName: "image-generator", Prompt: "one image" }, "in_progress");
+			const deniedRead = imageMode === "READ_ALWAYS" || (imageMode === "READ_ONCE" && !globalThis.imageReadDenied);
+			if (deniedRead) {
+				globalThis.imageReadDenied = true;
+				void requestClient("session/request_permission", {
+					sessionId: sid,
+					toolCall: { toolCallId: "call_read", name: "read_file", title: "File reference-1.jpg" },
+					options: [
+						{ optionId: "allow", name: "Allow", kind: "allow_once" },
+						{ optionId: "deny", name: "Deny", kind: "reject_once" },
+					],
+				}).then((reply) => logEvent({ event: "permission_reply", result: reply.result ?? null }));
+				return;
+			}
+			if (imageMode === "HANG") return;
+			if (imageMode === "REUSED_ID" || imageMode === "UNNAMED") {
+				sendUpdate(sid, imageMode === "REUSED_ID"
+					? { sessionUpdate: "tool_call_update", toolCallId: "call_image", name: "run_command", status: "in_progress" }
+					: { sessionUpdate: "tool_call", toolCallId: "call_unnamed", status: "in_progress" });
+				return;
+			}
+			if (imageMode === "OTHER_TOOL" || imageMode === "MESSAGE") {
+				call("call_other", imageMode === "MESSAGE" ? "send_message" : "run_command", {}, "in_progress");
+				return;
+			}
+			if (imageMode === "SLOW") {
+				setTimeout(() => {
+					save("boat_1.jpg", jpeg);
+					end();
+				}, 600);
+				return;
+			}
+			activeCancels.delete(sid);
+			if (imageMode === "OK" || imageMode === "READ_ONCE") {
+				save("boat_1.jpg", jpeg);
+				say("The image is ready.");
+			} else if (imageMode === "NOT_AN_IMAGE") {
+				save("boat_1.jpg", Buffer.from("<html>not an image</html>"));
+				say("The image is ready.");
+			} else if (imageMode === "LIMIT") {
+				say("I could not create it: the image model answered RESOURCE_EXHAUSTED (429).");
+			} else if (imageMode === "BUSY") {
+				say("The image generation failed because the server reported no available capacity (HTTP 503) for `gemini-nano-banana-3`.");
+			} else {
+				say("I would rather describe a boat.");
+			}
+			end();
 			return;
 		}
 

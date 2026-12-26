@@ -55,6 +55,8 @@ export interface AgyConfig {
 	followDir: string | null;
 	/** Total timeout for one `google_search` call, including discovery, pool admission and the ACP turn. */
 	searchTimeoutMs: number;
+	/** Total timeout for one `generate_image` call, including discovery, pool admission and the ACP turn. */
+	imageTimeoutMs: number;
 }
 
 export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
@@ -83,6 +85,7 @@ export const DEFAULT_CONFIG: Readonly<AgyConfig> = Object.freeze({
 	keepMs: 7 * 24 * 60 * 60_000,
 	followDir: path.join(os.homedir(), ".gemini"),
 	searchTimeoutMs: 90_000,
+	imageTimeoutMs: 180_000,
 });
 
 /** Every environment variable loadConfig reads. pi resolves provider-scoped settings only through auth hooks, so the
@@ -108,6 +111,7 @@ export const CONFIG_ENV_NAMES = [
 	"PI_AGY_KEEP_DAYS",
 	"PI_AGY_FOLLOW_DIR",
 	"PI_AGY_SEARCH_TIMEOUT_SEC",
+	"PI_AGY_IMAGE_TIMEOUT_SEC",
 ] as const;
 
 function positiveInt(value: string | undefined, fallback: number, scale = 1): number {
@@ -159,5 +163,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 		// Under node:test (NODE_TEST_CONTEXT) nothing is read from the user's real ~/.gemini unless a test asks for it.
 		followDir: env.PI_AGY_FOLLOW_DIR === undefined && env.NODE_TEST_CONTEXT ? null : followDir(env.PI_AGY_FOLLOW_DIR),
 		searchTimeoutMs: positiveInt(env.PI_AGY_SEARCH_TIMEOUT_SEC, DEFAULT_CONFIG.searchTimeoutMs, 1000),
+		imageTimeoutMs: positiveInt(env.PI_AGY_IMAGE_TIMEOUT_SEC, DEFAULT_CONFIG.imageTimeoutMs, 1000),
 	};
 }

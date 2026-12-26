@@ -23,6 +23,7 @@ import {
 import { preferredStartupModel, recoverStartupModel, type PreferredModel } from "./model-recovery.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
+import { IMAGE_SETTING_FILE, imageToolSpec } from "./image.ts";
 import { OptionalToolController, readToolEnabled, writeToolEnabled } from "./optional-tool.ts";
 import { SEARCH_SETTING_FILE, searchToolSpec } from "./search.ts";
 import { setupText, type SetupDeps } from "./setup.ts";
@@ -44,6 +45,7 @@ const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "menu", label: "menu", description: "Open the accounts & settings overlay" },
 	{ value: "setup", label: "setup", description: "Guided first run for the default account: agy, sign-in, models, quota (no model turn)" },
 	{ value: "search", label: "search [on|off]", description: "Optional google_search tool (off by default; each search spends Antigravity quota)" },
+	{ value: "images", label: "images [on|off]", description: "Optional generate_image tool (off by default; each image spends Antigravity quota)" },
 	{ value: "status", label: "status", description: "One line per account: process, sessions, sign-in state" },
 	{ value: "accounts", label: "accounts", description: "List accounts, providers and recorded emails" },
 	{ value: "add", label: "add <id> [alias]", description: "Add an Antigravity account and sign it in" },
@@ -97,6 +99,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	const manager = new AccountManager({ host: pi, defaultRuntime: runtime });
 	manager.registerDefault();
 	const search = new OptionalToolController(pi, () => runtime.config.home, searchToolSpec(runtime));
+	const images = new OptionalToolController(pi, () => runtime.config.home, imageToolSpec(runtime));
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 	const quotaAlerts = new QuotaAlertTracker();
@@ -245,6 +248,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 					onReset: (accountId) => quotaAlerts.reset(accountId),
 					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
 					search: toolSwitch(search),
+					images: toolSwitch(images),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -294,7 +298,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
-		for (const tool of [search]) tool.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
+		for (const tool of [search, images]) tool.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
 		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
 		recoverModel(ctx);
@@ -343,6 +347,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 
 	await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 	await search.load().catch((error: unknown) => runtime.trace(`search setting: load failed: ${describeError(error)}`));
+	await images.load().catch((error: unknown) => runtime.trace(`image setting: load failed: ${describeError(error)}`));
 	hydrated = true;
 	registerGentleUsageSources();
 }
@@ -395,8 +400,9 @@ export interface HandleCallbacks {
 	usageSourceHealth?: () => UsageSourceHealth;
 	/** Test seam for `/agy-native setup` dependencies (quota etc.); production passes none. */
 	setupDeps?: Partial<SetupDeps>;
-	/** Live state of the optional tool for `/agy-native search`. */
+	/** Live state of the optional tools for `/agy-native search` and `/agy-native images`. */
 	search?: ToolSwitch;
+	images?: ToolSwitch;
 }
 
 export interface ToolSwitch {
@@ -417,6 +423,7 @@ function toolSwitch(controller: OptionalToolController): ToolSwitch {
 /** The tools `/agy-native <subcommand> on|off` switches. */
 const OPTIONAL_TOOLS: Record<string, { name: string; file: string; cost: string }> = {
 	search: { name: "google_search", file: SEARCH_SETTING_FILE, cost: "each search spends Antigravity quota" },
+	images: { name: "generate_image", file: IMAGE_SETTING_FILE, cost: "each image spends Antigravity quota and a separate image limit" },
 };
 
 /** One `/agy-native` invocation. Every branch calls the same function the menu uses. */
@@ -449,8 +456,9 @@ export async function handle(
 			say(report.text, report.ok ? "info" : "error");
 			return;
 		}
-		case "search": {
-			const command = action.toLowerCase() as "search";
+		case "search":
+		case "images": {
+			const command = action.toLowerCase() as "search" | "images";
 			const { name, file, cost } = OPTIONAL_TOOLS[command]!;
 			const live = callbacks?.[command];
 			const arg = (first ?? "").toLowerCase();

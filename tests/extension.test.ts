@@ -451,6 +451,24 @@ test("an extra account moved to another Google sign-in never shows the previous 
 	}, { accounts: [{ id: "work", alias: "work", email: "work@example.com", weekly: 87 }] });
 });
 
+test("generate_image: /agy-native images on|off persists beside google_search and is in completions and help", async () => {
+	await withHome(async ({ bridge, ctx, home }) => {
+		await bridge.command("images", ctx);
+		assert.match(ctx.notices.at(-1)!.message, /generate_image is off.*\/agy-native images on enables it/);
+		await bridge.command("images on", ctx);
+		assert.deepEqual(ctx.notices.at(-1), { message: "pi-antigravity-native: generate_image on (each image spends Antigravity quota and a separate image limit)", level: "info" });
+		assert.deepEqual(bridge.tools, ["generate_image"], "search stays off");
+		assert.deepEqual(JSON.parse(await readFile(path.join(home, "image.json"), "utf8")), { enabled: true });
+		await bridge.command("images maybe", ctx);
+		assert.deepEqual(ctx.notices.at(-1), { message: "Usage: /agy-native images [on|off]", level: "warning" });
+		await bridge.command("images off", ctx);
+		assert.equal(ctx.notices.at(-1)!.message, "pi-antigravity-native: generate_image off");
+		await bridge.command("help", ctx);
+		assert.match(ctx.notices.at(-1)!.message, /images \[on\|off\]/);
+		assert.deepEqual(bridge.complete("images o"), ["images on", "images off"]);
+	});
+});
+
 test("quota all: prints the default and every enabled extra account and keeps one readable line per failed or unavailable account", async () => {
 	await withHome(
 		async ({ bridge, ctx, invocationLog, promptLog }) => {
