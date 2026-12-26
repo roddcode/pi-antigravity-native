@@ -2,7 +2,7 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
-## [0.4.0] - Unreleased
+## [0.4.0] - 2026-12-25
 
 ### Added
 - **Guided first run (`/agy-native setup`):** checks that `agy` is found, the handshake and sign-in work, models are discovered and quota when available. It prints one pass/fail line per step, stops at the first failure with the exact next action, spends no model turn and works without a TUI. Quota failing or being unavailable is informational and never fails setup. It appears in completions and help.
