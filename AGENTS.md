@@ -31,6 +31,8 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 | `src/tool-protocol.ts`, `src/native-tools.ts` | `pnpm exec tsc --noEmit` + `tests/tool-protocol.test.ts` + `tests/native-tools.test.ts` |
 | `src/stream.ts`, `src/session-pool.ts`, `src/acp/*` | `pnpm exec tsc --noEmit` + `tests/acp-integration.test.ts` |
 | `src/quota.ts`, `src/doctor.ts` | `pnpm exec tsc --noEmit` + `tests/quota.test.ts` |
+| `src/setup.ts`, `src/model-recovery.ts` | `pnpm exec tsc --noEmit` + `tests/setup.test.ts` + `tests/model-recovery.test.ts` |
+| `src/search.ts` | `pnpm exec tsc --noEmit` + `tests/search.test.ts`; keep the ACP permission policy reject-only |
 | `src/conversation-lock.ts`, `src/atomic-write.ts` | `pnpm exec tsc --noEmit` + `tests/conversation-lock.test.ts` |
 | `agy` version upgrade | `node compat/probe-cli.ts` + update `compat/baselines/` & `compat/matrix.json` |
 | Release / packaging | All tests green + `npm pack --dry-run` + `docs/COMPATIBILITY.md` updated |
@@ -39,6 +41,7 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 
 - Contracts, lifecycle, and invariant enforcement: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Trust boundaries, secrets, and permissions: [SECURITY.md](SECURITY.md)
+- User-level explanation of sessions, tools, quota and search: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 - Verified hosts, OS, and `agy` versions: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 - Upstream attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
@@ -46,5 +49,5 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 
 1. `pnpm exec tsc --noEmit` exits 0.
 2. `node --test tests/*.test.ts` passes with 0 failures on Windows.
-3. No unverified claims added to `README.md` or `docs/COMPATIBILITY.md`.
+3. No unverified claims added to `README.md` or `docs/COMPATIBILITY.md`. User-visible changes update `README.md` and `README.es.md` together.
 4. Any new invariant has a deterministic test or is explicitly marked `GAP` in `ARCHITECTURE.md`.

@@ -61,6 +61,26 @@ under another account's name. In API-key mode the key you configure is stored
 in that account's own directory and is never logged. The extension never reads,
 stores or forwards the Google OAuth credentials of your sign-in.
 
+## First run and startup model
+
+`/agy-native setup` checks, in order, that `agy` is found, that the handshake and sign-in work, that models are
+discovered, and the quota. It stops at the first failure with the next step. A missing quota is reported but does not
+fail setup, and no check spends a model turn.
+
+When several sessions start at once, Pi can choose the startup model before it has marked this provider as available,
+and the session opens as `unknown`. The extension then selects the model a resumed session last used, or the saved
+default, as long as it is an `agy/*` model. It acts only on the current session and never replaces a chosen model.
+
+## Web search
+
+`google_search` is off until `/agy-native search on`. Each call opens a new session in the default account's `agy`
+process, asks for one native `search_web` call and closes the session. No Pi history or system prompt is sent.
+
+The answer is returned only if `agy` reported a completed `search_web` call. Permission requests are still rejected,
+and an attempt to use another tool ends the search with an error. The total time is limited to 90 seconds by default;
+`PI_AGY_SEARCH_TIMEOUT_SEC` changes it. Results are web content, so treat them as data rather than instructions.
+Subagent sessions do not get the tool.
+
 ## Prompt caching
 
 Caching belongs to the upstream provider; the adapter preserves the prefix it
