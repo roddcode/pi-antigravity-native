@@ -2,7 +2,7 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-12-26
 
 ### Added
 - **Optional `generate_image` tool:** `/agy-native images on` lets any active model create or edit an image with Antigravity's own `image-generator` subagent. It accepts an aspect ratio, up to three reference images and an output path. The file is saved inside the project (`generated-images/` by default), never overwrites another one, and is returned to the model. Each call asks for one attempt. `PI_AGY_IMAGE_TIMEOUT_SEC` sets the time limit (180 by default).
