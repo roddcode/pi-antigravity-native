@@ -14,6 +14,7 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - **README structure:** the README now leads with what the package is, install and a three-step quickstart, followed by capabilities, subagent use, a complete command table, troubleshooting and terms. The ACP integration details moved to `docs/HOW-IT-WORKS.md`; caching measurements and compatibility evidence remain in `docs/COMPATIBILITY.md`, reusing the existing matrix.
 
 ### Fixed
+- **Sessions that opened without a model:** when several sessions start at once, Pi can choose the startup model before this provider is marked as available, and the session opens as `unknown`. The extension now restores the saved `agy/*` model for that session, or the one a resumed session last used. It never replaces a chosen model or the saved default.
 - **Gentle Shell detection:** `gentle-shell --home <dir>` and `--link` are recognized as Gentle Shell, so the Pi status chip no longer duplicates its native quota view there. `/agy-native doctor` also reports the real host mode instead of always `tui`.
 - **User-facing messages:** messages that named `/agy-bridge` now name `/agy-native` (`pi-antigravity-native` as the product name), and upgrade guidance that pointed to the missing `UPGRADING.md` now points to `ARCHITECTURE.md`.
 

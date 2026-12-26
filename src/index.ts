@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
 import { DEFAULT_ACCOUNT, maskEmail, providerIdFor } from "./accounts.ts";
@@ -19,6 +20,7 @@ import {
 	type FetchQuotaOptions,
 	type QuotaReport,
 } from "./quota.ts";
+import { preferredStartupModel, recoverStartupModel, type PreferredModel } from "./model-recovery.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
 import { readSearchEnabled, SearchToolController, writeSearchEnabled } from "./search.ts";
@@ -263,6 +265,28 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		},
 	});
 
+	let recovery: AbortController | undefined;
+	/** Fill in the saved agy model when Pi opened this session without one (see model-recovery.ts). Never blocks startup. */
+	const recoverModel = (ctx: ExtensionContext): void => {
+		recovery?.abort();
+		if (ctx.model && ctx.model.provider !== "unknown") return;
+		const controller = new AbortController();
+		recovery = controller;
+		void (async () => {
+			const wanted = preferredStartupModel(ctx.sessionManager.getBranch(), savedDefaultModel(ctx.cwd));
+			if (!wanted) return;
+			const host = {
+				current: () => ctx.model,
+				find: (provider: string, id: string) => ctx.modelRegistry.find(provider, id),
+				setModel: (model: Parameters<ExtensionAPI["setModel"]>[0]) => pi.setModel(model),
+				setThinkingLevel: (level: Parameters<ExtensionAPI["setThinkingLevel"]>[0]) => pi.setThinkingLevel(level),
+			};
+			if (await recoverStartupModel(host, wanted, { signal: controller.signal })) {
+				runtime.trace(`startup model restored: ${wanted.provider}/${wanted.id}`);
+			}
+		})().catch((error: unknown) => runtime.trace(`startup model recovery failed: ${describeError(error)}`));
+	};
+
 	let pruneScheduled = false;
 	let pruneTimer: NodeJS.Timeout | undefined;
 	pi.on("session_start", async (_event, ctx) => {
@@ -286,6 +310,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		search.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
 		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
+		recoverModel(ctx);
 	});
 
 	pi.on("model_select", (event, ctx) => {
@@ -306,6 +331,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	// a background caller (for example pi-advisor's retry) can finish against the outgoing ModelRuntime and must
 	// not hit a terminal shutdown latch. Hooks stay detached; a late process is bounded by the normal idle reaper.
 	pi.on("session_shutdown", async () => {
+		recovery?.abort();
 		statusSeq++;
 		// This extension instance is being replaced: its descriptors must not spawn a query afterwards. The next
 		// instance emits its own from hydrated state.
@@ -332,6 +358,14 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	await search.load().catch((error: unknown) => runtime.trace(`search setting: load failed: ${describeError(error)}`));
 	hydrated = true;
 	registerGentleUsageSources();
+}
+
+/** Pi's saved default model, from the global settings only: a project file is not read before Pi trusts it. */
+function savedDefaultModel(cwd: string): PreferredModel | undefined {
+	const settings = SettingsManager.create(cwd, undefined, { projectTrusted: false });
+	const provider = settings.getDefaultProvider();
+	const id = settings.getDefaultModel();
+	return provider && id ? { provider, id, thinkingLevel: settings.getDefaultThinkingLevel() } : undefined;
 }
 
 function completions(manager: AccountManager, prefix: string): AutocompleteItem[] | null {

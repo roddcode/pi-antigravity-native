@@ -8,6 +8,7 @@
 |---|---|
 | `src/index.ts` | Extension entry, `/agy-native` command surface, session lifecycle hooks (`session_start`, `session_shutdown`) |
 | `src/setup.ts` | Guided `/agy-native setup` first run for the default account: availability, handshake/sign-in, model discovery and informational quota, stopping at the first failure with the next action and spending no model turn |
+| `src/model-recovery.ts` | Restores the saved `agy/*` model when Pi opens a session without one because its startup availability refreshes overlapped; never replaces a model or the saved default |
 | `src/search.ts` | Optional `google_search` tool backed by `agy` native `search_web`: persisted off-by-default setting under the bridge home, one-shot fresh default-agent session on the default account's shared pool and process, default model at lowest advertised thinking level, bounded untrusted output with preserved source links, duplicate-name conflict guard and active-tool sync |
 | `src/provider.ts` | Pi `createProvider` wiring, cheap startup `check`, `fetchModels`/`refreshModels` with discovery-only catalogs (no static models) |
 | `src/model-catalog.ts` | Describes models, levels and thinking maps from the ACP `session/new` handshake; no static catalog |
