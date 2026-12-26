@@ -19,9 +19,17 @@
 
 <p align="center">English · <a href="README.es.md">Español</a></p>
 
-**Run Gemini and Claude from your Antigravity sign-in in [Pi](https://pi.dev) and
-[Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell).** Pi keeps the agent loop,
-tools, approvals and history. Google's official `agy acp` serves the models.
+**Use Gemini, Claude and Nano Banana in [Pi](https://pi.dev) and
+[Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) with your Google Antigravity
+sign-in.** This extension connects them to `agy acp`, the server in Google's official Antigravity CLI.
+Pi keeps the agent loop, tools, approvals and history. No API key is needed.
+
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.webp" width="1200" alt="In Gentle Shell, Claude asks Nano Banana to paint a gentleman's desk with a glowing pi, a top hat, a rose and a mate; then it turns the picture into an animated Gentle Shell theme with falling petals">
+
+*Gentle Shell redecorating itself. Claude runs the session, Nano Banana paints the wallpaper, and Claude turns
+it into an animated theme. Real session with the waits shortened and the lighting retouched by hand.*
+
+*Want the desk? [Take the theme](extras/gentle-night): copy its two files into Gentle Shell Desktop's `themes` folder.*
 
 ## Install
 
@@ -41,54 +49,60 @@ Do not load another Antigravity bridge at the same time: provider IDs (`agy/*`) 
 /model               # pick any agy/* model
 ```
 
-Then prompt as usual. Setup spends no model turn and, if something is missing, stops
-and tells you what to do next. Sessions use `agy`'s default agent and cost what the CLI
-charges for a normal session.
+Setup spends no model turn. If something is missing, it stops and tells you what to do next.
 
-<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.gif" width="994" alt="Gentle Shell session: setup passes, then Gemini runs the tests, fixes the bug and runs them again while the quota updates in the status bar">
+Then try one of these:
 
-*A real Gentle Shell session with `gemini-4-neon`, sped up and with pauses trimmed.*
+```text
+Read package.json, README.md and the main entry file, then explain how this project starts.
+```
 
-## Four ways to use it
+```text
+Run the tests, fix the first failure and run them again.
+```
 
-**As your main model.** Pick an `agy/*` model and work as usual. Pi runs every tool call with its
-own approvals, cards and hooks. Thinking streams live and pasted screenshots reach the model as images.
+For images, turn the tool on once with `/agy-native images on`:
 
-**For your subagents.** Keep your usual model in charge and assign an `agy/*` model to the subagents
-that explore, write tests or review. They inherit the providers of the session that starts them.
+```text
+Paint a 16:9 wallpaper for my shell: a quiet desk at night with a glowing pink π. Save it as night.
+```
 
-**As web search for any model.** Run `/agy-native search on` and whichever model you are using gets
-a `google_search` tool that answers with source links. It is off by default: each search spends
-Antigravity quota, about 26,000 tokens in one measured search. Subagents do not get this tool.
+## What you can do with it
 
-**As an image maker for any model.** Run `/agy-native images on` and ask for an image, or for a change to
-one you already have. Antigravity's Nano Banana makes it, the file is saved in your project and your model
-sees the result. It never overwrites a file.
+**Work with Gemini or Claude as your main model.** Pi runs every tool call with its own approvals, cards
+and hooks. Thinking streams live and pasted screenshots reach the model as images.
 
-<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="600" alt="Two generated fox icons with the same drawing: the original in orange and the edited one in blue">
+**Give your subagents an Antigravity model.** Keep your usual model in charge and assign an `agy/*` model
+to the subagents that explore, write tests or review.
 
-*Left: "App icon of a friendly orange fox head". Right: "Make the fox blue and keep everything else identical".
-Each took about 40 seconds.*
+**Create and edit images from any model.** `/agy-native images on` adds a `generate_image` tool. Nano
+Banana draws the image, the file is saved in your project, and your active model sees the result, even
+when that model is not from Antigravity. It never overwrites a file.
 
-This tool is also off by default. Antigravity limits images separately, does not publish that limit, and
-sometimes has no free capacity; the tool tells you which of the two happened.
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="1200" alt="The same generated desk twice: at night with the lamp on, and edited to dawn with every object in the same place">
+
+*Left: the generated image. Right: "Same desk at dawn. Soft pink sunrise through the window, lamp off."*
+
+**Search the web from any model.** `/agy-native search on` adds a `google_search` tool that answers with
+source links.
+
+Both tools are off by default because they spend Antigravity quota. One measured search used about 26,000
+tokens. Images also have a separate limit that Antigravity does not publish; if one fails, the tool says
+whether you hit a limit or Google had no free capacity. Subagents do not get these two tools.
 
 ## Why this bridge
 
-- **Quota where you work.** Gentle Shell shows your 5-hour and weekly limits in its own usage view.
-  Pi shows a status chip and warns at 20% and 0%. Each Google account shows its own numbers.
-- **Long tools can finish.** The bridge ends the model turn before Pi runs a tool, so a long test
-  suite is not cut off by MCP's 180-second limit.
-- **Several tools at once.** Models can read files or start subagents in parallel. Reading four files
-  took two turns instead of five in our test.
-- **Less quota on Gemini tool work.** Sessions keep their prompt in cache from the second turn. In one
-  four-turn task, that cut uncached input from 135,331 to 40,309 tokens.
-- **New models show up by themselves.** Models and thinking levels come from `agy`.
-- **Your sign-in stays in `agy`.** The extension never reads, stores or transmits your Google OAuth
-  credentials.
-- **Problems you can report.** Failures carry a stable code, and `/agy-native doctor` prints a
-  sanitized report.
-- **No runtime npm dependencies.** The test suite runs on Windows, macOS and Linux.
+| What you get | Measured or checked |
+|---|---|
+| **Fewer turns.** Models can call several tools in one reply | Reading four files with Claude: 5 turns and 9.1 s before, 2 turns and 4.2 s now |
+| **Less quota on Gemini tool work.** The prompt stays in cache from the second turn | Same four-turn task: uncached input went from 135,331 to 40,309 tokens |
+| **Quota where you work.** Gentle Shell shows it natively; Pi gets a status chip and warnings at 20% and 0% | Reading it spends no tokens. Each Google account shows its own numbers |
+| **Long tools can finish.** The model turn ends before Pi runs a tool | MCP's 180-second limit does not apply to your test suite |
+| **Your sign-in stays in `agy`.** | The extension never reads, stores or sends your Google OAuth credentials |
+| **Nothing extra to install.** | No runtime npm dependencies. Tests run on Windows, macOS and Linux |
+
+Dates, versions and test conditions are in the [compatibility record](docs/COMPATIBILITY.md). New models
+and thinking levels appear by themselves, because `agy` reports them.
 
 Want the details? Read [how it works](docs/HOW-IT-WORKS.md).
 
@@ -135,6 +149,16 @@ account's own directory and never logged.
 Windows, Linux and macOS run in CI on Node 22 and 24. Live testing so far has been on Windows 11, with
 `agy` `1.6.1` and `1.6.4`, Pi `1.10.0` and Gentle Shell. The [compatibility record](docs/COMPATIBILITY.md)
 lists what was tested on each version and what is still pending.
+
+## Common questions
+
+- **Does it use my Antigravity plan?** Yes. Models, searches and images spend the quota of the account you
+  signed in with. Sessions use `agy`'s default agent and cost what the CLI charges for a normal session.
+- **Do I need a Gemini API key?** No. You can set one for an account if you prefer to be billed by API.
+- **Can I use several Google accounts?** Yes, each one is its own provider with its own quota. The bridge
+  never switches accounts for you.
+- **Does Antigravity edit my files?** No. The bridge rejects `agy`'s own file and command requests, and Pi
+  runs the tools.
 
 ## Troubleshooting
 

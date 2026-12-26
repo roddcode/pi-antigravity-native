@@ -1,7 +1,7 @@
 {
   "name": "@roddcode/pi-antigravity-native",
   "version": "0.6.0",
-  "description": "Run Gemini and Claude from your Antigravity sign-in in Pi and Gentle Shell. Your tools, approvals and history stay in Pi. Native quota view, subagents, image generation and web search.",
+  "description": "Use Gemini, Claude and Nano Banana in Pi and Gentle Shell with your Google Antigravity sign-in, through the official agy acp. Your tools, approvals and history stay in Pi.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -9,6 +9,9 @@
     "pi-extension",
     "pi-coding-agent",
     "antigravity",
+    "google-antigravity",
+    "nano-banana",
+    "image-generation",
     "antigravity-bridge",
     "antigravity-provider",
     "agy",

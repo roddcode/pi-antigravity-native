@@ -19,10 +19,18 @@
 
 <p align="center"><a href="README.md">English</a> · Español</p>
 
-**Usa Gemini y Claude con tu sesión de Antigravity en [Pi](https://pi.dev) y
-[Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell).** Pi conserva el control del
-agente, las herramientas, las aprobaciones y el historial. Los modelos llegan por `agy acp`, el
-servidor oficial de Google.
+**Usa Gemini, Claude y Nano Banana en [Pi](https://pi.dev) y
+[Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell) con tu sesión de Google
+Antigravity.** Esta extensión los conecta con `agy acp`, el servidor de la CLI oficial de Antigravity.
+Pi conserva el control del agente, las herramientas, las aprobaciones y el historial. No necesitas una
+clave API.
+
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.webp" width="1200" alt="En Gentle Shell, Claude le pide a Nano Banana un escritorio de caballero con un pi brillante, una galera, una rosa y un mate; después convierte la imagen en un tema animado de Gentle Shell con pétalos que caen">
+
+*Gentle Shell se redecora a sí mismo. Claude dirige la sesión, Nano Banana pinta el fondo y Claude lo convierte
+en un tema animado. Sesión real, con las esperas recortadas y la iluminación retocada a mano.*
+
+*¿Te gustó el escritorio? [Llévate el tema](extras/gentle-night): copia sus dos archivos en la carpeta `themes` de Gentle Shell Desktop.*
 
 ## Instalación
 
@@ -42,57 +50,62 @@ No cargues otro puente de Antigravity al mismo tiempo: los IDs de proveedor (`ag
 /model               # elige cualquier modelo agy/*
 ```
 
-Después, escribe tu prompt como siempre. `setup` no gasta ningún turno del modelo y, si falta
-algo, se detiene e indica qué hacer. Las sesiones usan el agente predeterminado de `agy` y
-cuestan lo mismo que una sesión normal de la CLI.
+`setup` no gasta ningún turno del modelo. Si falta algo, se detiene e indica qué hacer.
 
-<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.gif" width="994" alt="Sesión de Gentle Shell: setup pasa y Gemini ejecuta los tests, corrige el error y los vuelve a ejecutar mientras la cuota se actualiza en la barra de estado">
+Después, prueba con uno de estos:
 
-*Sesión real de Gentle Shell con `gemini-4-neon`, acelerada y con las pausas recortadas.*
+```text
+Lee package.json, README.md y el archivo de entrada, y explica cómo arranca este proyecto.
+```
 
-## Cuatro formas de usarlo
+```text
+Ejecuta los tests, corrige el primer fallo y vuelve a ejecutarlos.
+```
 
-**Como modelo principal.** Elige un modelo `agy/*` y trabaja como siempre. Pi ejecuta cada
-herramienta con sus propias aprobaciones, tarjetas y hooks. El razonamiento se ve en vivo y las
-capturas que pegues llegan al modelo como imágenes.
+Para las imágenes, activa la herramienta una vez con `/agy-native images on`:
 
-**Para tus subagentes.** Mantén tu modelo habitual al mando y asigna un modelo `agy/*` a los
-subagentes que exploran, escriben tests o revisan. Heredan los proveedores de la sesión que los inicia.
+```text
+Pinta un fondo 16:9 para mi shell: un escritorio tranquilo de noche con un π rosa que brilla. Guárdalo como night.
+```
 
-**Como búsqueda web para cualquier modelo.** Ejecuta `/agy-native search on` y el modelo que estés
-usando tendrá una herramienta `google_search` que responde con enlaces a las fuentes. Viene
-desactivada: cada búsqueda gasta cuota de Antigravity, unos 26.000 tokens en una búsqueda medida.
-Los subagentes no reciben esta herramienta.
+## Qué puedes hacer
 
-**Para crear imágenes con cualquier modelo.** Ejecuta `/agy-native images on` y pide una imagen, o un cambio
-sobre una que ya tengas. La crea Nano Banana, de Antigravity; el archivo queda en tu proyecto y tu modelo ve
-el resultado. Nunca sobrescribe un archivo.
+**Trabajar con Gemini o Claude como modelo principal.** Pi ejecuta cada herramienta con sus propias
+aprobaciones, tarjetas y hooks. El razonamiento se ve en vivo y las capturas que pegues llegan al modelo
+como imágenes.
 
-<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="600" alt="Dos íconos de zorro generados con el mismo dibujo: el original naranja y el editado azul">
+**Dar un modelo de Antigravity a tus subagentes.** Mantén tu modelo habitual al mando y asigna un modelo
+`agy/*` a los subagentes que exploran, escriben tests o revisan.
 
-*Izquierda: ícono de un zorro naranja. Derecha: «haz el zorro azul y conserva lo demás igual». Cada una
-tardó unos 40 segundos.*
+**Crear y editar imágenes desde cualquier modelo.** `/agy-native images on` agrega la herramienta
+`generate_image`. Nano Banana dibuja la imagen, el archivo queda en tu proyecto y tu modelo activo ve el
+resultado, aunque no sea de Antigravity. Nunca sobrescribe un archivo.
 
-También viene desactivada. Antigravity limita las imágenes por separado, no publica ese límite y a veces no
-tiene capacidad libre; la herramienta te dice cuál de las dos cosas pasó.
+<img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/images.jpg" width="1200" alt="El mismo escritorio generado dos veces: de noche con la lámpara encendida, y editado al amanecer con cada objeto en su lugar">
+
+*Izquierda: la imagen generada. Derecha: «el mismo escritorio al amanecer, con la lámpara apagada».*
+
+**Buscar en la web desde cualquier modelo.** `/agy-native search on` agrega la herramienta
+`google_search`, que responde con enlaces a las fuentes.
+
+Las dos vienen desactivadas porque gastan cuota de Antigravity. Una búsqueda medida usó unos 26.000
+tokens. Las imágenes tienen además un límite aparte que Antigravity no publica; si una falla, la
+herramienta indica si llegaste a un límite o si Google no tenía capacidad libre. Los subagentes no
+reciben estas dos herramientas.
 
 ## Por qué este puente
 
-- **La cuota, donde trabajas.** Gentle Shell muestra tus límites de 5 horas y semanal en su propia
-  vista de uso. Pi muestra un indicador y avisa al 20 % y al 0 %. Cada cuenta de
-  Google muestra sus propios números.
-- **Las herramientas lentas pueden terminar.** El puente cierra el turno del modelo antes de que Pi
-  ejecute una herramienta, así que el límite de 180 segundos de MCP no corta una suite de tests larga.
-- **Varias herramientas a la vez.** Los modelos pueden leer archivos o iniciar subagentes en paralelo.
-  Leer cuatro archivos llevó dos turnos en lugar de cinco en nuestra prueba.
-- **Menos cuota al usar herramientas con Gemini.** Las sesiones conservan su prompt en caché desde el
-  segundo turno. En una tarea de cuatro turnos, la entrada sin caché bajó de 135.331 a 40.309 tokens.
-- **Los modelos nuevos aparecen solos.** `agy` informa los modelos y sus niveles de razonamiento.
-- **Tu sesión se queda en `agy`.** La extensión nunca lee, guarda ni transmite tus credenciales OAuth
-  de Google.
-- **Problemas fáciles de reportar.** Los fallos llevan un código estable y `/agy-native doctor`
-  genera un informe sin datos sensibles.
-- **Sin dependencias npm en ejecución.** Los tests corren en Windows, macOS y Linux.
+| Qué obtienes | Medido o comprobado |
+|---|---|
+| **Menos turnos.** Los modelos pueden llamar a varias herramientas en una respuesta | Leer cuatro archivos con Claude: antes 5 turnos y 9,1 s, ahora 2 turnos y 4,2 s |
+| **Menos cuota al usar herramientas con Gemini.** El prompt queda en caché desde el segundo turno | La misma tarea de cuatro turnos: la entrada sin caché bajó de 135.331 a 40.309 tokens |
+| **La cuota, donde trabajas.** Gentle Shell la muestra en su propia vista; Pi, con un indicador y avisos al 20 % y al 0 % | Leerla no gasta tokens. Cada cuenta de Google muestra sus propios números |
+| **Las herramientas lentas pueden terminar.** El turno del modelo cierra antes de que Pi ejecute una herramienta | El límite de 180 segundos de MCP no se aplica a tu suite de tests |
+| **Tu sesión se queda en `agy`.** | La extensión nunca lee, guarda ni envía tus credenciales OAuth de Google |
+| **Nada extra que instalar.** | Sin dependencias npm en ejecución. Los tests corren en Windows, macOS y Linux |
+
+Las fechas, versiones y condiciones de cada prueba están en el [registro de compatibilidad](docs/COMPATIBILITY.md)
+(en inglés). Los modelos nuevos y sus niveles de razonamiento aparecen solos, porque los informa `agy`.
 
 ¿Quieres los detalles? Lee [cómo funciona](docs/HOW-IT-WORKS.md) (en inglés).
 
@@ -140,6 +153,17 @@ La CI prueba Windows, Linux y macOS con Node 22 y 24. Las pruebas en vivo se hic
 Windows 11, con `agy` `1.6.1` y `1.6.4`, Pi `1.10.0` y Gentle Shell. El
 [registro de compatibilidad](docs/COMPATIBILITY.md) (en inglés) detalla qué se probó en cada versión y
 qué falta.
+
+## Preguntas frecuentes
+
+- **¿Usa mi plan de Antigravity?** Sí. Los modelos, las búsquedas y las imágenes gastan la cuota de la
+  cuenta con la que iniciaste sesión. Las sesiones usan el agente predeterminado de `agy` y cuestan lo
+  mismo que una sesión normal de la CLI.
+- **¿Necesito una clave API de Gemini?** No. Puedes configurar una por cuenta si prefieres pagar por API.
+- **¿Puedo usar varias cuentas de Google?** Sí. Cada una es un proveedor propio con su propia cuota. El
+  puente nunca cambia de cuenta por ti.
+- **¿Antigravity modifica mis archivos?** No. El puente rechaza los pedidos de `agy` para tocar archivos o
+  ejecutar comandos, y Pi ejecuta las herramientas.
 
 ## Solución de problemas
 
