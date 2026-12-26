@@ -152,7 +152,7 @@ authorized to use.
 - [ARCHITECTURE.md](ARCHITECTURE.md): module boundaries, the `nothing parked` lifecycle, invariants and known gaps
 - [SECURITY.md](SECURITY.md): threat model, credential isolation and permission boundaries
 - [CHANGELOG.md](CHANGELOG.md): release history
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): upstream MIT licenses (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party licenses
 
 ## License
 

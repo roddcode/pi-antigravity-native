@@ -157,7 +157,7 @@ cuentas para las que tengas autorización.
 - [ARCHITECTURE.md](ARCHITECTURE.md): límites de módulos, el ciclo `nothing parked`, invariantes y huecos conocidos
 - [SECURITY.md](SECURITY.md): modelo de amenazas, aislamiento de credenciales y límites de permisos
 - [CHANGELOG.md](CHANGELOG.md): historial de versiones
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licencias MIT de fuentes upstream (`@timmyjl12/pi-agy-bridge`, `pi-claude-code`, `pi-antigravity-bridge`)
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licencias de terceros
 
 ## Licencia
 

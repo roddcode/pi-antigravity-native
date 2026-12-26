@@ -4,6 +4,17 @@
 
 `@roddcode/pi-antigravity-native` is a Pi Coding Agent provider extension bridging Google's official `agy acp` server. Do not add harness features, custom UI frameworks, memory stores, or runtime npm dependencies.
 
+## Project goal
+
+Be the best way to use Antigravity models in Pi and Gentle Shell. Decide with these rules:
+
+1. **The host leads.** Pi owns the loop, tools, approvals and history. Use what Pi and Gentle Shell already offer before adding anything.
+2. **Gentle Shell is a first-class host.** A feature is finished when it works there too: native quota, subagents, more than one session.
+3. **Fewer turns, fewer tokens, less waiting.** Measure real sessions before and after, and fix the largest cost first.
+4. **Claims need evidence.** Record the version, the system and the numbers. Say what was not tested.
+5. **Learn from every project, write our own.** Read how others behave, reproduce the problem here, then design and test the fix in this codebase. Copied code keeps its notice in `THIRD_PARTY_NOTICES.md`.
+6. **A new user succeeds in minutes.** Setup, errors and docs say what to do next.
+
 ## Commands
 
 ```sh
@@ -19,7 +30,7 @@ npm pack --json               # filename, files, shasum (SHA-1) and integrity (S
 ## Non-obvious constraints
 
 - **Zero runtime dependencies:** `package.json` must not add `dependencies`; rely on Node 22+ built-ins and Pi `peerDependencies`.
-- **Never pass `--agent` or `systemPrompt.append` to `agy acp`:** `agy >= 1.5.17` bills custom-agent sessions (`agentScript=true`) at ~4x quota. Keep default-agent mode (`src/acp/staging.ts`, `src/session-pool.ts`).
+- **Never pass `--agent` or `systemPrompt.append` to `agy acp`:** `agy 1.5.17` billed custom-agent sessions (`agentScript=true`) at ~4x quota. Users report that Google reverted it (google-antigravity/antigravity-cli#1890); measure it here before changing this rule. Keep default-agent mode (`src/acp/staging.ts`, `src/session-pool.ts`).
 - **Nothing parked:** Tool calls must end the active ACP turn and return `stopReason: "toolUse"` to Pi: by cancelling it, or on a session with no completed turn, by letting `agy` end it within `PI_AGY_SETTLE_MS` so the prompt gets cached. Never hold open HTTP/RPC requests waiting for Pi tool execution.
 - **No credential access:** Never read, log, or forward OAuth tokens; strip `GEMINI_API_KEY` / `GOOGLE_API_KEY` from spawned `agy` environments unless an account is explicitly in `api-key` mode.
 - **Windows first-class:** All tests and process cleanup (`src/acp/process-tree.ts`, `src/atomic-write.ts`, `src/conversation-lock.ts`) must pass natively on Windows without POSIX-only shell assumptions.
