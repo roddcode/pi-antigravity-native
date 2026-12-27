@@ -2,6 +2,11 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.6.1] - 2026-12-27
+
+### Fixed
+- **README on npm:** the npm package page shows this README again. Version 0.6.0 was published through npm's staged flow, which left the page empty although the README was inside the package.
+
 ## [0.6.0] - 2026-12-26
 
 ### Added
