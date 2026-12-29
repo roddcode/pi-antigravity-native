@@ -178,7 +178,7 @@ en el directorio de esa cuenta y nunca se registra.
 ## Compatibilidad
 
 La CI prueba Windows, Linux y macOS con Node 22 y 24. Las pruebas en vivo se hicieron hasta ahora en
-Windows 11, con `agy` `1.6.1` y `1.6.4`, Pi `1.10.0` y Gentle Shell. El
+Windows 11, con `agy` `1.6.1`, `1.6.4` y `1.6.5`, Pi `1.10.0` y Gentle Shell. El
 [registro de compatibilidad](docs/COMPATIBILITY.md) (en inglés) detalla qué se probó en cada versión y
 qué falta.
 

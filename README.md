@@ -174,7 +174,7 @@ account's own directory and never logged.
 ## Compatibility
 
 Windows, Linux and macOS run in CI on Node 22 and 24. Live testing so far has been on Windows 11, with
-`agy` `1.6.1` and `1.6.4`, Pi `1.10.0` and Gentle Shell. The [compatibility record](docs/COMPATIBILITY.md)
+`agy` `1.6.1`, `1.6.4` and `1.6.5`, Pi `1.10.0` and Gentle Shell. The [compatibility record](docs/COMPATIBILITY.md)
 lists what was tested on each version and what is still pending.
 
 ## Common questions
