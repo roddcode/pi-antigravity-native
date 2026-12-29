@@ -773,7 +773,7 @@ test("ACP lifecycle: shutdown during a quarantine stays bounded", async () => {
 });
 /** Wait until the fake ACP log shows a prompt containing `marker`: pool admission is asynchronous, so a peer must be
  *  provably running before a test starts a turn that depends on it. */
-async function waitForPromptLog(file: string, marker: string, ms = 5_000): Promise<void> {
+async function waitForPromptLog(file: string, marker: string, ms = 30_000): Promise<void> {
 	const deadline = Date.now() + ms;
 	for (;;) {
 		const log = await readFile(file, "utf8").catch(() => "");

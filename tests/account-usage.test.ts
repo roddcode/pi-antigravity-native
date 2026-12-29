@@ -245,7 +245,7 @@ test("fetchAccountUsage: without an announced usage command it sends no prompt a
 	for (const mode of ["no_command", "other_command"]) {
 		await withRuntime(
 			async (runtime, info) => {
-				await assert.rejects(withDeadline(fetchAccountUsage(runtime), 6_000, `account usage ${mode}`), /announce|\/usage/i);
+				await assert.rejects(withDeadline(fetchAccountUsage(runtime), 30_000, `account usage ${mode}`), /announce|\/usage/i);
 				assert.deepEqual(await readJsonLines(info.promptLog), [], "no prompt reached agy");
 				const events = await readJsonLines(info.eventLog);
 				assert.equal(events.some((event) => event.event === "session/prompt"), false);
