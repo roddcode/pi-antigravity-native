@@ -507,12 +507,29 @@ function needsSequentialReplay(prompt: AcpContentBlock[]): boolean {
 	return content.length > 1 && bytes > PROMPT_CHUNK_BYTES;
 }
 
+function contentBlockBytes(block: AcpContentBlock): number {
+	if (block.type === "text") return Buffer.byteLength(block.text, "utf8");
+	if (block.type === "resource") return Buffer.byteLength(block.resource.text, "utf8");
+	return 0;
+}
+
 function replayPlan(prompt: AcpContentBlock[]): { replay: AcpContentBlock[]; final: AcpContentBlock[] } {
 	const content = prompt.filter((block) => block.type !== "image");
 	const images = prompt.filter((block) => block.type === "image");
-	const last = content.at(-1);
-	if (!last) return { replay: [], final: prompt };
-	return { replay: content.slice(0, -1), final: [last, ...images] };
+	if (content.length === 0) return { replay: [], final: prompt };
+	// Pack trailing non-image blocks into the final live turn while their combined
+	// UTF-8 bytes stay within one prompt chunk, removing a standalone tail ACK
+	// turn when the last history chunk and latest request fit together. Blocks are
+	// moved whole, so resource blocks keep their exact type and URI.
+	let start = content.length - 1;
+	let bytes = contentBlockBytes(content[start]!);
+	while (start > 0) {
+		const previousBytes = contentBlockBytes(content[start - 1]!);
+		if (bytes + previousBytes > PROMPT_CHUNK_BYTES) break;
+		bytes += previousBytes;
+		start -= 1;
+	}
+	return { replay: content.slice(0, start), final: [...content.slice(start), ...images] };
 }
 
 function mergeUsage(parts: Array<AcpUsage | undefined>): AcpUsage | undefined {

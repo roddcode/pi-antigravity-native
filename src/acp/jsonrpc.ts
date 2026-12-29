@@ -34,10 +34,13 @@ export interface JsonRpcIncoming {
 
 export type SendFn = (frame: string) => void;
 
+/** Return this from `onRequest` to withhold the JSON-RPC response frame entirely. */
+export const NO_REPLY: unique symbol = Symbol("JsonRpcNoReply");
+
 export interface JsonRpcSessionOptions {
 	send: SendFn;
-	/** Server-to-client request (has method + id). Return the result value, or
-	 *  throw to answer with a JSON-RPC error. */
+	/** Server-to-client request (has method + id). Return the result value, NO_REPLY
+	 *  to send no response frame, or throw to answer with a JSON-RPC error. */
 	onRequest?: (method: string, params: unknown) => Promise<unknown>;
 	/** Server-to-client notification (method, no id). */
 	onNotification?: (method: string, params: unknown) => void;
@@ -286,6 +289,7 @@ export class JsonRpcSession {
 				.then(() => handler(method, msg.params))
 				.then((result) => {
 					if (this.#aborted) return;
+					if (result === NO_REPLY) return;
 					const frame = JSON.stringify({ jsonrpc: "2.0", id, result: result ?? {} });
 					const tooLarge = outboundFrameError(frame, `response to ${method}`);
 					if (tooLarge) this.#sendError(id, -32000, tooLarge.message);

@@ -14,6 +14,8 @@ import {
 	type Model,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { AcpProcess, PERMISSION_DENIED_UPDATE } from "../src/acp/connection.ts";
+import type { AcpUpdate } from "../src/acp/types.ts";
 import { AgyRuntime, type RuntimeOptions } from "../src/runtime.ts";
 import { makeStreamAgy } from "../src/stream.ts";
 import { createAgyProvider } from "../src/provider.ts";
@@ -1558,6 +1560,78 @@ async function eventLogEntries(home: string): Promise<Array<Record<string, unkno
 		.filter(Boolean)
 		.map((line) => JSON.parse(line) as Record<string, unknown>);
 }
+
+test("ACP permission race: a request during session/cancel gets no reply, and a later turn is rejected again", async () => {
+	const home = await mkdtemp(path.join(os.tmpdir(), "agy-perm-cancel-"));
+	const proc = AcpProcess.start({
+		command: process.execPath,
+		args: [FAKE_ACP],
+		cwd: home,
+		controlTimeoutMs: 10_000,
+		env: { ...process.env, FAKE_ACP_EVENT_LOG: "events.log" },
+	});
+	const readEvents = async (): Promise<Array<Record<string, unknown>>> => {
+		const raw = await readFile(path.join(home, "events.log"), "utf8").catch(() => "");
+		return raw.trim() ? raw.trim().split(/\r?\n/).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
+	};
+	try {
+		await proc.initialize();
+		const session = await proc.newSession({ cwd: home });
+		const sid = session.sessionId;
+		assert.equal(typeof sid, "string");
+		if (typeof sid !== "string") return;
+		const updates: AcpUpdate[] = [];
+		proc.listen(sid, (update) => updates.push(update));
+
+		// Both frames are written in order: the prompt registers the fake's cancel handler, then cancel triggers
+		// a permission request while the cancellation is still in flight on this session.
+		const first = proc.prompt(sid, [{ type: "text", text: "[SCENARIO:PERMISSION_CANCEL_RACE]" }]);
+		proc.cancel(sid);
+		const firstResult = await withDeadline(first, 10_000, "cancelled permission turn");
+		assert.equal(firstResult.stopReason, "cancelled");
+
+		const events = await readEvents();
+		assert.ok(events.some((event) => event.event === "permission_cancel_race"));
+		assert.ok(
+			events.some((event) => event.event === "permission_withheld" && event.phase === "cancelled"),
+			"the pending permission request during cancel received no reply",
+		);
+		assert.equal(
+			events.some((event) => event.event === "permission_reply" && event.phase === "cancelled"),
+			false,
+			"no reply was sent while session/cancel was in flight",
+		);
+		const denied = updates.filter((update) => update.sessionUpdate === PERMISSION_DENIED_UPDATE);
+		assert.equal(denied.length, 1);
+		assert.equal(denied[0]?.cancelled, true, "the denied update is marked cancelled");
+		assert.deepEqual(denied[0]?.toolCall, { toolCallId: "call_cancel_race", name: "read_file", title: "race permission" });
+
+		// A new prompt clears the in-flight cancel: its permission request gets the usual reject option.
+		const second = await withDeadline(
+			proc.prompt(sid, [{ type: "text", text: "[SCENARIO:PERMISSION_NORMAL_REPLY]" }]),
+			10_000,
+			"normal permission turn",
+		);
+		assert.equal(second.stopReason, "end_turn");
+		const after = await readEvents();
+		const normalReply = after.find((event) => event.event === "permission_reply" && event.phase === "normal");
+		assert.deepEqual(
+			normalReply?.result,
+			{ outcome: { outcome: "selected", optionId: "deny_normal" } },
+			"an active turn is rejected with the reject option, never approved",
+		);
+		const activeDenied = updates.filter((update) => update.sessionUpdate === PERMISSION_DENIED_UPDATE);
+		assert.equal(activeDenied.length, 2);
+		assert.equal(
+			Object.prototype.hasOwnProperty.call(activeDenied[1], "cancelled"),
+			false,
+			"an active turn's denial is not marked cancelled",
+		);
+	} finally {
+		await proc.dispose();
+		await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	}
+});
 
 test("ACP blocked orchestration: a permission-free agy tool is cancelled at once, poisons reuse and fails the turn", async () => {
 	await withRuntime(

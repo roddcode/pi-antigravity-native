@@ -10,7 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { AcpProcess } from "../src/acp/connection.ts";
 import { MAX_FRAME_BYTES } from "../src/acp/frame-guard.ts";
-import { JsonRpcResponseError, JsonRpcSession } from "../src/acp/jsonrpc.ts";
+import { JsonRpcResponseError, JsonRpcSession, NO_REPLY } from "../src/acp/jsonrpc.ts";
 
 /** One over-cap string, built once: allocating 32MiB per test would dominate the file. */
 let asciiFlood: string | undefined;
@@ -119,6 +119,30 @@ test("outbound cap: an over-cap error message is answered with the cap report, n
 	);
 	// The replacement frame is ours, so it is nowhere near the cap.
 	assert.ok(written[0]!.length < 4096);
+});
+
+test("NO_REPLY: a server request answered with NO_REPLY writes no response frame and the session stays usable", async () => {
+	assert.equal(typeof NO_REPLY, "symbol");
+	const written: string[] = [];
+	const rpc = new JsonRpcSession({
+		send: (frame) => written.push(frame),
+		onRequest: async (method) => (method === "session/request_permission" ? NO_REPLY : { ok: true }),
+	});
+
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: 11, method: "session/request_permission", params: { sessionId: "s1" } })}\n`);
+	await settle();
+	assert.deepEqual(written, [], "NO_REPLY sends no response frame");
+
+	// The session keeps serving server requests and its own calls afterwards.
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: 12, method: "fs/read_text_file", params: {} })}\n`);
+	await settle();
+	assert.equal(written.length, 1);
+	assert.deepEqual(JSON.parse(written[0]!), { jsonrpc: "2.0", id: 12, result: { ok: true } });
+
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const sent = JSON.parse(written[1]!) as { id: number };
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: sent.id, result: { sessionId: "s2" } })}\n`);
+	assert.deepEqual(await pending, { sessionId: "s2" });
 });
 
 test("inbound cap unchanged: a flood with no newline still aborts with the overflow reason", async () => {

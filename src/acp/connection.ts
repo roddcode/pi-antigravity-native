@@ -9,7 +9,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { JsonRpcSession } from "./jsonrpc.ts";
+import { JsonRpcSession, NO_REPLY } from "./jsonrpc.ts";
 import { terminateProcessTree, trackSpawnedIdentity } from "./process-tree.ts";
 import type {
 	AcpConfigOption,
@@ -47,6 +47,8 @@ const STDERR_TAIL_BYTES = 8 * 1024;
 /** Bounds for updates that arrive for a session before its listener is attached (see #buffer). */
 const MAX_PENDING_SESSIONS = 16;
 const MAX_PENDING_UPDATES_PER_SESSION = 64;
+/** Bound on sessions whose session/cancel is in flight (see #cancelling). */
+const MAX_CANCELLING_SESSIONS = 256;
 
 let packageVersion: string | undefined;
 
@@ -116,6 +118,9 @@ export class AcpProcess {
 	#pending = new Map<string, AcpUpdate[]>();
 	/** Sessions whose session/close was requested; late updates for them are ignored instead of buffered forever. */
 	#closedSessions = new Set<string>();
+	/** Sessions whose session/cancel is in flight: a permission request arriving in this window belongs to the
+	 *  cancelled turn, so its reply is withheld and agy's cancel abandons it cleanly. */
+	#cancelling = new Set<string>();
 	#stderrTail = "";
 	#exit: ExitInfo | undefined;
 	#lastError: string | undefined;
@@ -250,14 +255,16 @@ export class AcpProcess {
 			throw new Error(`pi-antigravity-native does not implement ${method}`);
 		}
 		const p = (params ?? {}) as { sessionId?: unknown; toolCall?: unknown; options?: AcpPermissionOption[] };
+		const cancelling = typeof p.sessionId === "string" && this.#cancelling.has(p.sessionId);
 		const options = Array.isArray(p.options) ? p.options : [];
 		const reject = options.find((o) => o.kind === "reject_once") ?? options.find((o) => String(o.kind).startsWith("reject"));
 		if (typeof p.sessionId === "string") {
 			this.#onNotification("session/update", {
 				sessionId: p.sessionId,
-				update: { sessionUpdate: PERMISSION_DENIED_UPDATE, toolCall: p.toolCall },
+				update: { sessionUpdate: PERMISSION_DENIED_UPDATE, toolCall: p.toolCall, ...(cancelling ? { cancelled: true } : {}) },
 			});
 		}
+		if (cancelling) return NO_REPLY;
 		return { outcome: reject?.optionId ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" } };
 	}
 
@@ -332,6 +339,7 @@ export class AcpProcess {
 
 	/** Send one prompt turn. No timeout here: the caller owns the silence guard and cancellation. */
 	async prompt(sessionId: string, prompt: AcpContentBlock[]): Promise<AcpPromptResult> {
+		this.#cancelling.delete(sessionId);
 		try {
 			const result = (await this.#rpc.request("session/prompt", { sessionId, prompt }, 0)) as AcpPromptResult | undefined;
 			if (!result || typeof result.stopReason !== "string") throw new Error("agy acp: session/prompt returned no stopReason");
@@ -344,12 +352,18 @@ export class AcpProcess {
 	}
 
 	cancel(sessionId: string): void {
+		this.#cancelling.delete(sessionId);
+		this.#cancelling.add(sessionId);
+		if (this.#cancelling.size > MAX_CANCELLING_SESSIONS) {
+			this.#cancelling.delete(this.#cancelling.values().next().value as string);
+		}
 		this.#notify("session/cancel", { sessionId });
 	}
 
 	async closeSession(sessionId: string): Promise<void> {
 		this.#listeners.delete(sessionId);
 		this.#pending.delete(sessionId);
+		this.#cancelling.delete(sessionId);
 		this.#closedSessions.add(sessionId);
 		if (this.#closedSessions.size > 256) this.#closedSessions.delete(this.#closedSessions.values().next().value as string);
 		try {
@@ -368,6 +382,7 @@ export class AcpProcess {
 		this.#listeners.clear();
 		this.#pending.clear();
 		this.#closedSessions.clear();
+		this.#cancelling.clear();
 		try {
 			if (this.alive) await terminateProcessTree(this.child, { posixGroup: true });
 		} finally {

@@ -74,10 +74,27 @@ function sessionOf(text: string): string | undefined {
 	return /Session (\S+) ok\./.exec(text)?.[1];
 }
 
+interface PromptLogBlock {
+	type?: string;
+	text?: string;
+	resource?: { uri?: string; mimeType?: string; text?: string };
+}
+
 interface PromptLogEntry {
 	sid?: string;
 	text?: string;
-	blocks?: Array<{ type?: string; text?: string; resource?: { uri?: string; mimeType?: string; text?: string } }>;
+	blocks?: PromptLogBlock[];
+}
+
+const PROMPT_CHUNK_BYTES = 128 * 1024;
+
+function blockByteLength(block: PromptLogBlock): number {
+	const text = block.type === "text" ? block.text ?? "" : block.type === "resource" ? block.resource?.text ?? "" : "";
+	return Buffer.byteLength(text, "utf8");
+}
+
+function nonImageBlockBytes(blocks: readonly PromptLogBlock[] | undefined): number {
+	return (blocks ?? []).reduce((sum, block) => sum + blockByteLength(block), 0);
 }
 
 async function promptLogEntries(file: string): Promise<PromptLogEntry[]> {
@@ -573,18 +590,141 @@ test("S4 Ackneal #57: a >192 KiB history rebuild after a system prompt change ch
 			assert.notEqual(sessionOf(textOf(done2.message)), firstSid, "changed base system prompt forces a fresh ACP session");
 
 			const entries = await promptLogEntries(path.join(home, "work", "prompts.log"));
-			assert.ok(entries.length >= 4, "one warm prompt, at least two replay parts and the final live prompt");
+			assert.ok(entries.length >= 3, "one warm prompt, at least one replay part and the final live prompt");
 			const finalEntry = entries.at(-1);
-			const finalTexts = (finalEntry?.blocks ?? []).map((block) => block.text ?? block.resource?.text ?? "").join("");
-			assert.equal(finalTexts.trim(), "LATEST_DISTINCTIVE_REQUEST_57", "the final live turn carries only the intact latest request");
+			const finalBlocks = finalEntry?.blocks ?? [];
+			const finalTexts = finalBlocks.map((block) => block.text ?? block.resource?.text ?? "").join("");
+			assert.ok(finalTexts.includes("LATEST_DISTINCTIVE_REQUEST_57"), "the final live turn carries the latest request intact");
+			assert.ok(finalTexts.endsWith("LATEST_DISTINCTIVE_REQUEST_57"), "the latest request ends the final live turn");
+			assert.ok(nonImageBlockBytes(finalBlocks) <= PROMPT_CHUNK_BYTES, "the final live turn stays <= 128 KiB");
 			for (const entry of entries.slice(1, -1)) {
 				const resourceBlocks = (entry.blocks ?? []).filter((block) => block.type === "resource");
 				assert.ok(resourceBlocks.length > 0, "history replay part carries an embedded resource");
 				for (const block of resourceBlocks) {
 					const bytes = Buffer.byteLength(block.resource?.text ?? "", "utf8");
-					assert.ok(bytes > 0 && bytes <= 128 * 1024, `replay chunk is <= 128 KiB (got ${bytes})`);
+					assert.ok(bytes > 0 && bytes <= PROMPT_CHUNK_BYTES, `replay chunk is <= 128 KiB (got ${bytes})`);
 				}
 			}
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
+
+test("S4 replay tail packing: a small history tail plus the latest request share the final live turn and save one round-trip", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const model = modelOf(runtime);
+			const historyTail = "history filler line\n".repeat(8_000) + "HISTORY_TAIL_NEAR_END";
+			assert.ok(Buffer.byteLength(historyTail, "utf8") > PROMPT_CHUNK_BYTES, "history alone exceeds one replay chunk");
+			const messages: Message[] = [
+				user(historyTail, 9),
+				fauxAssistantMessage("Noted."),
+				user("TAIL_PACKED_LATEST_REQUEST", 11),
+			];
+			const events = await withDeadline(
+				collect(makeStreamAgy(runtime)(model, ctx(messages), { sessionId: "tail-pack-saves" })),
+				30_000,
+				"tail packing turn",
+			);
+			const done = events.at(-1);
+			assert.equal(done?.type, "done");
+			if (done?.type !== "done") return;
+			assert.equal(done.reason, "stop");
+
+			const entries = await promptLogEntries(path.join(home, "work", "prompts.log"));
+			const replayEntries = entries.slice(0, -1);
+			assert.equal(replayEntries.length, 1, "one replay part precedes the final live turn (two without tail packing)");
+			const replayPayload = replayEntries[0]?.blocks?.find((block) => block.type === "resource");
+			assert.ok(replayPayload, "the replay part carries the history resource");
+			assert.ok(blockByteLength(replayPayload) > 0 && blockByteLength(replayPayload) <= PROMPT_CHUNK_BYTES, "the replay part stays <= 128 KiB");
+
+			const finalEntry = entries.at(-1);
+			const finalBlocks = finalEntry?.blocks ?? [];
+			const finalTexts = finalBlocks.map((block) => block.text ?? block.resource?.text ?? "").join("");
+			assert.ok(finalTexts.includes("TAIL_PACKED_LATEST_REQUEST"), "the latest request travels intact in the final live turn");
+			assert.ok(finalTexts.includes("HISTORY_TAIL_NEAR_END"), "the history tail is packed into the final live turn");
+			assert.ok(nonImageBlockBytes(finalBlocks) <= PROMPT_CHUNK_BYTES, "the packed final live turn stays <= 128 KiB");
+			assert.equal(finalEntry?.text?.includes("bounded replay parts"), false, "the final live turn is not a replay ACK turn");
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
+
+test("S4 replay tail packing: a history tail that cannot join the latest within 128 KiB stays in replay parts", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const model = modelOf(runtime);
+			const latestMarker = "SPLIT_LATEST_MARKER_";
+			const latestRequest = latestMarker + "z".repeat(PROMPT_CHUNK_BYTES - Buffer.byteLength(latestMarker, "utf8"));
+			assert.equal(Buffer.byteLength(latestRequest, "utf8"), PROMPT_CHUNK_BYTES);
+			const historyTail = "history filler line\n".repeat(8_000) + "HISTORY_SPLIT_TAIL_MARKER";
+			const messages: Message[] = [
+				user(historyTail, 13),
+				fauxAssistantMessage("Noted."),
+				user(latestRequest, 15),
+			];
+			const events = await withDeadline(
+				collect(makeStreamAgy(runtime)(model, ctx(messages), { sessionId: "tail-pack-splits" })),
+				30_000,
+				"tail packing boundary turn",
+			);
+			const done = events.at(-1);
+			assert.equal(done?.type, "done");
+			if (done?.type !== "done") return;
+			assert.equal(done.reason, "stop");
+
+			const entries = await promptLogEntries(path.join(home, "work", "prompts.log"));
+			const replayEntries = entries.slice(0, -1);
+			assert.equal(replayEntries.length, 2, "both history chunks stay replay parts when the last one cannot join the latest");
+			assert.ok(
+				replayEntries.some((entry) => (entry.text ?? "").includes("HISTORY_SPLIT_TAIL_MARKER")),
+				"the history tail stayed in a replay part",
+			);
+			const finalEntry = entries.at(-1);
+			const finalBlocks = finalEntry?.blocks ?? [];
+			const finalTexts = finalBlocks.map((block) => block.text ?? block.resource?.text ?? "").join("");
+			assert.ok(finalTexts.includes(latestMarker), "the latest request is in the final live turn");
+			assert.equal(finalTexts.includes("HISTORY_SPLIT_TAIL_MARKER"), false, "the history tail did not join the final live turn");
+			assert.ok(nonImageBlockBytes(finalBlocks) <= PROMPT_CHUNK_BYTES, "the final live turn stays <= 128 KiB");
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
+	);
+});
+
+test("S4 replay tail packing: a leading-slash prompt keeps its pi://user-message.txt resource in the packed final turn", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const model = modelOf(runtime);
+			const historyTail = "history filler line\n".repeat(8_000) + "HISTORY_SLASH_TAIL_MARKER";
+			const messages: Message[] = [
+				user(historyTail, 17),
+				fauxAssistantMessage("Noted."),
+				user("/usage check the tail", 19),
+			];
+			const events = await withDeadline(
+				collect(makeStreamAgy(runtime)(model, ctx(messages), { sessionId: "tail-pack-slash" })),
+				30_000,
+				"tail packing slash resource turn",
+			);
+			const done = events.at(-1);
+			assert.equal(done?.type, "done");
+			if (done?.type !== "done") return;
+			assert.equal(done.reason, "stop");
+
+			const entries = await promptLogEntries(path.join(home, "work", "prompts.log"));
+			assert.equal(entries.length, 2, "one replay part and the packed final live turn");
+			const finalBlocks = entries.at(-1)?.blocks ?? [];
+			const promptBlocks = finalBlocks.filter(
+				(block) => block.type === "resource" && block.resource?.uri === "pi://user-message.txt",
+			);
+			assert.equal(promptBlocks.length, 1, "the leading-slash prompt keeps its resource block in the final live turn");
+			assert.equal(promptBlocks[0]?.resource?.text, "/usage check the tail");
+			assert.equal(
+				finalBlocks.some((block) => block.type === "text" && (block.text ?? "").includes("/usage check the tail")),
+				false,
+				"the leading-slash prompt was not converted to a plain text block",
+			);
+			assert.ok(nonImageBlockBytes(finalBlocks) <= PROMPT_CHUNK_BYTES, "the packed final live turn stays <= 128 KiB");
 		},
 		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_PROMPT_LOG: "prompts.log" } } },
 	);

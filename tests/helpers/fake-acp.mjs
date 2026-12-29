@@ -540,6 +540,53 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		if (latest.includes("[SCENARIO:PERMISSION_CANCEL_RACE]")) {
+			activeCancels.set(sid, () => {
+				activeCancels.delete(sid);
+				logEvent({ event: "permission_cancel_race", sessionId: sid });
+				let finished = false;
+				let timer;
+				const finish = () => {
+					if (finished) return;
+					finished = true;
+					clearTimeout(timer);
+					send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+				};
+				void requestClient("session/request_permission", {
+					sessionId: sid,
+					toolCall: { toolCallId: "call_cancel_race", name: "read_file", title: "race permission" },
+					options: [
+						{ optionId: "allow_race", name: "Allow", kind: "allow_once" },
+						{ optionId: "deny_race", name: "Deny", kind: "reject_once" },
+					],
+				}).then((reply) => {
+					logEvent({ event: "permission_reply", phase: "cancelled", result: reply.result ?? null, error: reply.error ?? null });
+					finish();
+				});
+				timer = setTimeout(() => {
+					logEvent({ event: "permission_withheld", phase: "cancelled" });
+					finish();
+				}, 250);
+			});
+			return;
+		}
+
+		if (latest.includes("[SCENARIO:PERMISSION_NORMAL_REPLY]")) {
+			void requestClient("session/request_permission", {
+				sessionId: sid,
+				toolCall: { toolCallId: "call_normal_permission", name: "read_file", title: "normal permission" },
+				options: [
+					{ optionId: "allow_normal", name: "Allow", kind: "allow_once" },
+					{ optionId: "deny_normal", name: "Deny", kind: "reject_once" },
+				],
+			}).then((reply) => {
+				logEvent({ event: "permission_reply", phase: "normal", result: reply.result ?? null, error: reply.error ?? null });
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Permission check done." } });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+			});
+			return;
+		}
+
 		if (latest.includes("[SCENARIO:SEARCH_PERMISSION]")) {
 			void (async () => {
 				sendUpdate(sid, {
