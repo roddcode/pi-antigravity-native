@@ -788,7 +788,7 @@ rl.on("line", (line) => {
 			const timer = setTimeout(() => {
 				activeCancels.delete(sid);
 				send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
-			}, settleMode === "ENDS" ? 60 : 5_000);
+			}, settleMode === "ENDS" ? 500 : 5_000);
 			activeCancels.set(sid, () => {
 				clearTimeout(timer);
 				activeCancels.delete(sid);

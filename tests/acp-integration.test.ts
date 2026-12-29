@@ -1503,7 +1503,7 @@ test("ACP cache: a session's first tool turn ends on its own, and later tool tur
 		assert.deepEqual([runtime.pool.status().idle, runtime.pool.status().busy], [1, 0]);
 	};
 	// No window for parallel calls: only the first-turn rule may delay a cancel here.
-	await withRuntime(body, {}, { PI_AGY_PARALLEL_MS: "0" });
+	await withRuntime(body, {}, { PI_AGY_PARALLEL_MS: "0", PI_AGY_SETTLE_MS: "4000" });
 });
 
 test("ACP cache: waiting for the first turn stops at once when agy goes on, and at the limit when it does not end", async () => {
