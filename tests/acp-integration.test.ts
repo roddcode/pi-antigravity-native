@@ -1633,6 +1633,67 @@ test("ACP permission race: a request during session/cancel gets no reply, and a 
 	}
 });
 
+test("ACP permission race: a late permission request after the cancelled prompt settles is rejected normally", async () => {
+	const home = await mkdtemp(path.join(os.tmpdir(), "agy-perm-late-"));
+	const proc = AcpProcess.start({
+		command: process.execPath,
+		args: [FAKE_ACP],
+		cwd: home,
+		controlTimeoutMs: 10_000,
+		env: { ...process.env, FAKE_ACP_EVENT_LOG: "events.log" },
+	});
+	const readEvents = async (): Promise<Array<Record<string, unknown>>> => {
+		const raw = await readFile(path.join(home, "events.log"), "utf8").catch(() => "");
+		return raw.trim() ? raw.trim().split(/\r?\n/).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
+	};
+	const waitForEvent = async (predicate: (event: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
+		const deadline = Date.now() + 5_000;
+		while (Date.now() < deadline) {
+			const found = (await readEvents()).find(predicate);
+			if (found) return found;
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+		throw new Error(`event did not arrive within 5000ms; saw ${JSON.stringify(await readEvents())}`);
+	};
+	try {
+		await proc.initialize();
+		const session = await proc.newSession({ cwd: home });
+		const sid = session.sessionId;
+		assert.equal(typeof sid, "string");
+		if (typeof sid !== "string") return;
+		const updates: AcpUpdate[] = [];
+		proc.listen(sid, (update) => updates.push(update));
+
+		const first = proc.prompt(sid, [{ type: "text", text: "[SCENARIO:PERMISSION_CANCEL_SETTLED]" }]);
+		proc.cancel(sid);
+		const firstResult = await withDeadline(first, 10_000, "cancelled settled prompt");
+		assert.equal(firstResult.stopReason, "cancelled");
+
+		const late = await waitForEvent(
+			(event) => event.event === "permission_reply" && event.phase === "after_cancel_settled",
+		);
+		assert.deepEqual(
+			late.result,
+			{ outcome: { outcome: "selected", optionId: "deny_late" } },
+			"a permission request arriving after the cancelled prompt settled gets the normal reject response",
+		);
+		const denied = updates.filter(
+			(update) =>
+				update.sessionUpdate === PERMISSION_DENIED_UPDATE &&
+				(update.toolCall as { toolCallId?: string } | undefined)?.toolCallId === "call_late_permission",
+		);
+		assert.equal(denied.length, 1);
+		assert.equal(
+			Object.prototype.hasOwnProperty.call(denied[0], "cancelled"),
+			false,
+			"a late permission denial is not marked cancelled",
+		);
+	} finally {
+		await proc.dispose();
+		await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	}
+});
+
 test("ACP blocked orchestration: a permission-free agy tool is cancelled at once, poisons reuse and fails the turn", async () => {
 	await withRuntime(
 		async (runtime, home) => {

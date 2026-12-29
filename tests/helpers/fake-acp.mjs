@@ -571,6 +571,34 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		if (latest.includes("[SCENARIO:PERMISSION_CANCEL_SETTLED]")) {
+			activeCancels.set(sid, () => {
+				activeCancels.delete(sid);
+				logEvent({ event: "permission_cancel_settled", sessionId: sid });
+				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
+				// A permission request arriving after the cancelled prompt already settled belongs to a new turn and
+				// must get the normal reject response, not be withheld.
+				setTimeout(() => {
+					void requestClient("session/request_permission", {
+						sessionId: sid,
+						toolCall: { toolCallId: "call_late_permission", name: "read_file", title: "late permission" },
+						options: [
+							{ optionId: "allow_late", name: "Allow", kind: "allow_once" },
+							{ optionId: "deny_late", name: "Deny", kind: "reject_once" },
+						],
+					}).then((reply) => {
+						logEvent({
+							event: "permission_reply",
+							phase: "after_cancel_settled",
+							result: reply.result ?? null,
+							error: reply.error ?? null,
+						});
+					});
+				}, 50);
+			});
+			return;
+		}
+
 		if (latest.includes("[SCENARIO:PERMISSION_NORMAL_REPLY]")) {
 			void requestClient("session/request_permission", {
 				sessionId: sid,

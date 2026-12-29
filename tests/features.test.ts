@@ -130,3 +130,23 @@ test("deriveFeatures: audio is strict true, and absent/false session/fork warns 
 		1,
 	);
 });
+
+test("deriveFeatures: newer-untested warnings give user-facing guidance without developer commands", () => {
+	const report = deriveFeatures(
+		{
+			protocolVersion: 1,
+			agentInfo: { name: "Antigravity ACP Server", version: "1.7.0" },
+			agentCapabilities: {},
+			authMethods: [{ id: "gemini-api-key" }],
+		},
+		MATRIX,
+	);
+	assert.equal(report.versionStatus, "newer-untested");
+	const newer = report.warnings.filter((warning) => warning.includes("newer than the tested matrix"));
+	assert.equal(newer.length, 1);
+	const text = newer.join("\n");
+	for (const forbidden of ["compat:probe", "npm run", "node --test"]) {
+		assert.equal(text.includes(forbidden), false, `newer-untested warning must not mention ${forbidden}: ${text}`);
+	}
+	assert.match(text, /\/agy-native (?:setup|doctor)/);
+});

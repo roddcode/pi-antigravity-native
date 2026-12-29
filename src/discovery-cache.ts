@@ -58,13 +58,45 @@ export function discoveryLockFile(dir: string): string {
 	return path.join(dir, LOCK_FILE);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+const optionalStrings = (record: Record<string, unknown>, fields: readonly string[]): boolean =>
+	fields.every((field) => record[field] === undefined || typeof record[field] === "string");
+
+/** Nested `options` can group choices recursively; every level must be an object with string text. */
+function isConfigOptionValue(raw: unknown): boolean {
+	if (!isRecord(raw)) return false;
+	if (!optionalStrings(raw, ["value", "name"])) return false;
+	if (raw.options === undefined) return true;
+	return Array.isArray(raw.options) && raw.options.every(isConfigOptionValue);
+}
+
+function isConfigOption(raw: unknown): boolean {
+	if (!isRecord(raw)) return false;
+	if (!optionalStrings(raw, ["id", "type", "name"])) return false;
+	if (raw.currentValue !== undefined && typeof raw.currentValue !== "string" && typeof raw.currentValue !== "boolean") return false;
+	if (raw.options === undefined) return true;
+	return Array.isArray(raw.options) && raw.options.every(isConfigOptionValue);
+}
+
+function isModels(raw: unknown): boolean {
+	if (!isRecord(raw)) return false;
+	if (!optionalStrings(raw, ["currentModelId"])) return false;
+	if (raw.availableModels === undefined) return true;
+	return (
+		Array.isArray(raw.availableModels) &&
+		raw.availableModels.every((model) => isRecord(model) && optionalStrings(model, ["modelId", "name"]))
+	);
+}
+
 function parseCachedDiscovery(
 	raw: unknown,
 	key: DiscoveryCacheKey,
 	options: DiscoveryCacheReadOptions = {},
 ): Discovery | undefined {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const entry = raw as Record<string, unknown>;
+	if (!isRecord(raw)) return undefined;
+	const entry = raw;
 	if (entry.version !== DISCOVERY_CACHE_VERSION) return undefined;
 	if (entry.accountId !== key.accountId) return undefined;
 	if (entry.authMode !== key.authMode) return undefined;
@@ -74,14 +106,14 @@ function parseCachedDiscovery(
 	const maxAge = options.maxAgeMs ?? DISCOVERY_CACHE_FRESH_MS;
 	if (now - entry.updatedAt >= maxAge) return undefined;
 	const discovery = entry.discovery;
-	if (!discovery || typeof discovery !== "object" || Array.isArray(discovery)) return undefined;
-	const value = discovery as Record<string, unknown>;
-	if (!Array.isArray(value.configOptions)) return undefined;
-	if (typeof value.at !== "number" || !Number.isFinite(value.at)) return undefined;
+	if (!isRecord(discovery)) return undefined;
+	if (!Array.isArray(discovery.configOptions) || !discovery.configOptions.every(isConfigOption)) return undefined;
+	if (typeof discovery.at !== "number" || !Number.isFinite(discovery.at)) return undefined;
 	for (const field of ["init", "models", "meta"] as const) {
-		const nested = value[field];
+		const nested = discovery[field];
 		if (nested !== undefined && (typeof nested !== "object" || nested === null || Array.isArray(nested))) return undefined;
 	}
+	if (discovery.models !== undefined && !isModels(discovery.models)) return undefined;
 	return entry.discovery as Discovery;
 }
 

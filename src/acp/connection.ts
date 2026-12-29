@@ -348,6 +348,9 @@ export class AcpProcess {
 			// Turn-level failures belong here too: handshake-only diagnostics would miss a failed prompt on a healthy process.
 			this.#lastError = `session/prompt: ${error instanceof Error ? error.message : String(error)}`;
 			throw error;
+		} finally {
+			// Only withhold permission replies while session/cancel is actively in flight for an unsettled prompt.
+			this.#cancelling.delete(sessionId);
 		}
 	}
 

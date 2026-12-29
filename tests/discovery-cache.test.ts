@@ -177,6 +177,52 @@ test("discovery cache: round-trips atomically, validates identity and TTL, toler
 	});
 });
 
+test("discovery cache: nested malformed discovery entries read as undefined instead of crashing provider registration", async () => {
+	await withBench(async (bench) => {
+		const { home } = bench;
+		const key = defaultKey(process.execPath);
+		const base = fixtureDiscovery();
+		await writeCachedDiscovery(home, key, base);
+		const file = discoveryCacheFile(home, key.accountId);
+		const entry = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+		const malformed: unknown[] = [
+			{ ...base, configOptions: [null] },
+			{ ...base, configOptions: [{ id: "model", options: [null] }] },
+			{ ...base, configOptions: [{ id: "model", options: "not-an-array" }] },
+			{ ...base, configOptions: [{ id: "model", options: { value: "x" } }] },
+			{ ...base, configOptions: "not-an-array" },
+			{ ...base, configOptions: [{ id: 42 }] },
+			{ ...base, configOptions: [{ id: "model", name: 42 }] },
+			{ ...base, configOptions: [{ id: "model", options: [{ value: 42 }] }] },
+			{ ...base, configOptions: [{ id: "model", options: [{ name: 42 }] }] },
+			{ ...base, models: { availableModels: [null] } },
+			{ ...base, models: { availableModels: "not-an-array" } },
+			{ ...base, models: { availableModels: [{ modelId: 42 }] } },
+			{ ...base, models: { availableModels: [{ modelId: "model-low", name: 42 }] } },
+			{ ...base, models: "not-an-object" },
+		];
+		for (const discovery of malformed) {
+			await writeFile(file, JSON.stringify({ ...entry, updatedAt: Date.now(), discovery }), "utf8");
+			assert.equal(readCachedDiscoverySync(home, key), undefined, JSON.stringify(discovery));
+			assert.equal(await readCachedDiscovery(home, key), undefined, JSON.stringify(discovery));
+		}
+
+		// A malformed nested cache entry must not make createAgyProvider() throw.
+		await writeFile(
+			file,
+			JSON.stringify({ ...entry, updatedAt: Date.now(), discovery: { ...base, configOptions: [null] } }),
+			"utf8",
+		);
+		const runtime = new AgyRuntime(runtimeOptions(bench));
+		try {
+			const provider = createAgyProvider(runtime);
+			assert.deepEqual(provider.getModels(), [], "a malformed cache hydrates no models");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+});
+
 test("discovery cache: force bypasses and overwrites a fresh cache, and an expired cache refreshes from agy", async () => {
 	await withBench(async (bench) => {
 		const key = defaultKey(process.execPath);
@@ -505,4 +551,17 @@ registerHooks({
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("discovery cache: accepts boolean configOption currentValue without discarding cached models", async () => {
+	await withBench(async ({ home }) => {
+		const key = defaultKey(process.execPath);
+		const discovery = {
+			...fixtureDiscovery(),
+			configOptions: [...fixtureDiscovery().configOptions, { id: "autoReview", type: "boolean", name: "Auto review", currentValue: true as unknown as string }],
+		};
+		await writeCachedDiscovery(home, key, discovery);
+		assert.deepEqual(readCachedDiscoverySync(home, key), discovery);
+		assert.deepEqual(await readCachedDiscovery(home, key), discovery);
+	});
 });

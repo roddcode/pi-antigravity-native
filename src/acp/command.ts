@@ -50,7 +50,7 @@ export function installCandidates(
 		return [path.join(local, "agy", "bin", "agy.exe")];
 	}
 	const homeInstall = path.join(homeDir, ".local", "bin", "agy");
-	if (platform === "darwin") return ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", homeInstall];
+	if (platform === "darwin") return [homeInstall, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"];
 	return [homeInstall, "/usr/local/bin/agy", "/usr/bin/agy"];
 }
 

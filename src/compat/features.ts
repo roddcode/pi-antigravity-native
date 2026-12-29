@@ -273,7 +273,7 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 		);
 	} else if (versionStatus === "newer-untested") {
 		warnings.push(
-			`agy ${rawVersion} is newer than the tested matrix (${testedLabel}); running untested — /agy-native doctor shows "untested". Run \`npm run compat:probe\` (free, no model call) to see what changed.`,
+			`agy ${rawVersion} is newer than the tested matrix (${testedLabel}); running untested — /agy-native doctor shows "untested". Run /agy-native setup or /agy-native doctor if anything looks off.`,
 		);
 	} else if (versionStatus === "older-untested") {
 		warnings.push(
