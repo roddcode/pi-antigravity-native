@@ -26,6 +26,7 @@ import type { AcpInitializeResult } from "./acp/types.ts";
 import { AgyCompatError, assertUsable, deriveFeatures, type AgyFeatures, type FeatureReport } from "./compat/features.ts";
 import { getMatrix } from "./compat/matrix.ts";
 import { loadConfig, type AgyConfig } from "./config.ts";
+import { clearCachedDiscovery } from "./discovery-cache.ts";
 import { AgyError, describeError, normalizeAgyError } from "./errors.ts";
 import { DEFAULT_IDS, type ProviderIds } from "./model-catalog.ts";
 import { SessionPool, type HealthEvent, type PoolOptions } from "./session-pool.ts";
@@ -133,6 +134,7 @@ export class AgyRuntime {
 		this.#account = { ...next };
 		if (authChanged) {
 			this.#identity = undefined;
+			this.#clearPersistedDiscovery();
 			this.#rebuildPool("sign-in method changed");
 		} else if (emailChanged) {
 			this.#identity = undefined;
@@ -165,6 +167,15 @@ export class AgyRuntime {
 	 *  GEMINI_API_KEY exported for other tools cannot silently move an account off its subscription login. */
 	async resolveApiKey(): Promise<string | undefined> {
 		return readApiKey(this.apiKeyPaths.apiKeyFile);
+	}
+
+	#clearPersistedDiscovery(): void {
+		const accountId = this.#account?.id ?? DEFAULT_ACCOUNT;
+		const task = clearCachedDiscovery(this.config.home, accountId).catch((error: unknown) =>
+			this.trace(`discovery cache clear failed: ${describeError(error)}`),
+		);
+		this.#writes.add(task);
+		void task.finally(() => this.#writes.delete(task));
 	}
 
 	#rebuildPool(reason: string): void {
@@ -252,6 +263,7 @@ export class AgyRuntime {
 		const googleEnv = withoutApiKeys(baseEnv ?? process.env);
 		const pool = new SessionPool({
 			config: this.config,
+			discovery: { accountId: this.#account?.id ?? DEFAULT_ACCOUNT, authMode: this.authMode },
 			buildArgs: this.#options.pool?.buildArgs,
 			env: apiKey ? googleEnv : googleAccount ? { ...googleEnv, ...FILE_STORAGE_ENV } : googleEnv,
 			...(apiKey

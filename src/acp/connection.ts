@@ -48,12 +48,23 @@ const STDERR_TAIL_BYTES = 8 * 1024;
 const MAX_PENDING_SESSIONS = 16;
 const MAX_PENDING_UPDATES_PER_SESSION = 64;
 
+let packageVersion: string | undefined;
+
+/** Read package.json lazily on the first handshake: importing this module must not touch disk. */
+function clientVersion(): string {
+	if (packageVersion !== undefined) return packageVersion;
+	packageVersion = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+	return packageVersion;
+}
+
 /** This package's identity in the ACP handshake. The version is read from package.json (npm always publishes it next
  *  to `src/`), so the handshake cannot advertise a version this package is not. */
 export const CLIENT_INFO = {
 	name: "pi-agy-bridge",
 	title: "pi-agy-bridge",
-	version: (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version,
+	get version(): string {
+		return clientVersion();
+	},
 };
 
 // Safety net for an abrupt pi exit: children still alive when this process exits are killed synchronously (the

@@ -1,11 +1,11 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { AccountManager } from "./account-manager.ts";
 import { quotaOptionsFor } from "./account-usage.ts";
 import { DEFAULT_ACCOUNT, maskEmail, providerIdFor } from "./accounts.ts";
-import { isGentleShellHost, type UsageSourceHealth } from "./doctor.ts";
+import type { UsageSourceHealth } from "./doctor.ts";
 import { describeError } from "./errors.ts";
+import { isGentleShellHost, lazyStreamAgy, savedDefaultModel } from "./extension-runtime.ts";
 import {
 	createGentleUsageSource,
 	fetchQuota,
@@ -20,26 +20,15 @@ import {
 	toGentleUsage,
 	type QuotaReport,
 } from "./quota.ts";
-import { preferredStartupModel, recoverStartupModel, type PreferredModel } from "./model-recovery.ts";
+import { preferredStartupModel, recoverStartupModel } from "./model-recovery.ts";
 import { pruneIfDue } from "./prune.ts";
 import { AgyRuntime } from "./runtime.ts";
-import { IMAGE_SETTING_FILE, imageToolSpec } from "./image.ts";
-import { OptionalToolController, readToolEnabled, writeToolEnabled } from "./optional-tool.ts";
-import { SEARCH_SETTING_FILE, searchToolSpec } from "./search.ts";
-import { setupText, type SetupDeps } from "./setup.ts";
-import {
-	doctorText,
-	emailOf,
-	promptAdd,
-	promptApiKey,
-	promptRemove,
-	runAccountAction,
-	runLogin,
-	runMenu,
-	stateOf,
-	statusText,
-	type Notify,
-} from "./ui/menu.ts";
+import { OptionalToolController, readToolEnabled, writeToolEnabled, type OptionalToolSpec } from "./optional-tool.ts";
+import type { SetupDeps } from "./setup.ts";
+import type { Notify } from "./ui/menu.ts";
+
+const SEARCH_SETTING_FILE = "search.json";
+const IMAGE_SETTING_FILE = "image.json";
 
 const COMMANDS: readonly AutocompleteItem[] = [
 	{ value: "menu", label: "menu", description: "Open the accounts & settings overlay" },
@@ -98,8 +87,50 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	const runtime = new AgyRuntime();
 	const manager = new AccountManager({ host: pi, defaultRuntime: runtime });
 	manager.registerDefault();
-	const search = new OptionalToolController(pi, () => runtime.config.home, searchToolSpec(runtime));
-	const images = new OptionalToolController(pi, () => runtime.config.home, imageToolSpec(runtime));
+
+	// The optional tools load only when their tiny setting file says on or `/agy-native search|images` runs.
+	let searchModule: typeof import("./search.ts") | undefined;
+	let searchSpec: OptionalToolSpec | undefined;
+	let imagesModule: typeof import("./image.ts") | undefined;
+	let imagesSpec: OptionalToolSpec | undefined;
+	const ensureSearchLoaded = async (): Promise<void> => {
+		searchModule ??= await import("./search.ts");
+		searchSpec ??= searchModule.searchToolSpec(runtime);
+	};
+	const ensureImagesLoaded = async (): Promise<void> => {
+		imagesModule ??= await import("./image.ts");
+		imagesSpec ??= imagesModule.imageToolSpec(runtime);
+	};
+	const lazySpec = (
+		name: string,
+		file: string,
+		command: string,
+		loaded: () => OptionalToolSpec | undefined,
+	): OptionalToolSpec => ({
+		name,
+		file,
+		command,
+		get parameters() {
+			const spec = loaded();
+			if (!spec) throw new Error(`${name} was not loaded before use`);
+			return spec.parameters;
+		},
+		create(assertEnabled) {
+			const spec = loaded();
+			if (!spec) throw new Error(`${name} was not loaded before use`);
+			return spec.create(assertEnabled);
+		},
+	});
+	const search = new OptionalToolController(
+		pi,
+		() => runtime.config.home,
+		lazySpec("google_search", SEARCH_SETTING_FILE, "search", () => searchSpec),
+	);
+	const images = new OptionalToolController(
+		pi,
+		() => runtime.config.home,
+		lazySpec("generate_image", IMAGE_SETTING_FILE, "images", () => imagesSpec),
+	);
 
 	let notify: Notify = (message) => runtime.trace(`notice: ${message}`);
 	const quotaAlerts = new QuotaAlertTracker();
@@ -247,8 +278,8 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 					onQuotaFetched: () => refreshQuotaStatus(ctx, ctx.model, false),
 					onReset: (accountId) => quotaAlerts.reset(accountId),
 					usageSourceHealth: () => ({ hydrated, activeSources: [...activeSources.keys()] }),
-					search: toolSwitch(search),
-					images: toolSwitch(images),
+					search: toolSwitch(search, ensureSearchLoaded),
+					images: toolSwitch(images, ensureImagesLoaded),
 				});
 			} catch (error) {
 				say(`pi-antigravity-native: ${describeError(error)}`, "error");
@@ -264,7 +295,7 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		const controller = new AbortController();
 		recovery = controller;
 		void (async () => {
-			const wanted = preferredStartupModel(ctx.sessionManager.getBranch(), savedDefaultModel(ctx.cwd));
+			const wanted = preferredStartupModel(ctx.sessionManager.getBranch(), await savedDefaultModel(ctx.cwd));
 			if (!wanted) return;
 			const host = {
 				current: () => ctx.model,
@@ -298,7 +329,20 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 		await manager.load().catch((error: unknown) => runtime.trace(`accounts: load failed: ${describeError(error)}`));
 		manager.notice = toUi;
 		for (const warning of manager.warnings) notify(`pi-antigravity-native: ${warning}`, "warning");
-		for (const tool of [search, images]) tool.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
+		for (const [tool, prepare] of [
+			[search, ensureSearchLoaded],
+			[images, ensureImagesLoaded],
+		] as const) {
+			if (tool.enabled) {
+				try {
+					await prepare();
+				} catch (error) {
+					notify(`pi-antigravity-native: ${describeError(error)}`, "error");
+					continue;
+				}
+			}
+			tool.sync((message) => notify(`pi-antigravity-native: ${message}`, "error"));
+		}
 		registerGentleUsageSources();
 		refreshQuotaStatus(ctx, ctx.model);
 		recoverModel(ctx);
@@ -350,14 +394,6 @@ export default async function agyBridgeExtension(pi: ExtensionAPI): Promise<void
 	await images.load().catch((error: unknown) => runtime.trace(`image setting: load failed: ${describeError(error)}`));
 	hydrated = true;
 	registerGentleUsageSources();
-}
-
-/** Pi's saved default model, from the global settings only: a project file is not read before Pi trusts it. */
-function savedDefaultModel(cwd: string): PreferredModel | undefined {
-	const settings = SettingsManager.create(cwd, undefined, { projectTrusted: false });
-	const provider = settings.getDefaultProvider();
-	const id = settings.getDefaultModel();
-	return provider && id ? { provider, id, thinkingLevel: settings.getDefaultThinkingLevel() } : undefined;
 }
 
 function completions(manager: AccountManager, prefix: string): AutocompleteItem[] | null {
@@ -412,11 +448,14 @@ export interface ToolSwitch {
 	set(enabled: boolean): Promise<void>;
 }
 
-function toolSwitch(controller: OptionalToolController): ToolSwitch {
+function toolSwitch(controller: OptionalToolController, prepare: () => Promise<void>): ToolSwitch {
 	return {
 		enabled: () => controller.enabled,
 		problem: () => controller.problem,
-		set: (enabled) => controller.setEnabled(enabled),
+		set: async (enabled) => {
+			if (enabled) await prepare();
+			await controller.setEnabled(enabled);
+		},
 	};
 }
 
@@ -448,10 +487,16 @@ export async function handle(
 	};
 	switch (action.toLowerCase()) {
 		case "":
-			if (ctx.mode === "tui") await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
-			else say(await statusText(manager), "info");
+			if (ctx.mode === "tui") {
+				const { runMenu } = await import("./ui/menu.ts");
+				await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
+			} else {
+				const { statusText } = await import("./ui/menu.ts");
+				say(await statusText(manager), "info");
+			}
 			return;
 		case "setup": {
+			const { setupText } = await import("./setup.ts");
 			const report = await setupText(manager, callbacks?.setupDeps);
 			say(report.text, report.ok ? "info" : "error");
 			return;
@@ -488,13 +533,18 @@ export async function handle(
 			return;
 		}
 		case "menu":
-		case "settings":
+		case "settings": {
+			const { runMenu } = await import("./ui/menu.ts");
 			await runMenu({ manager, notify: say, usageSourceHealth: callbacks?.usageSourceHealth }, ctx);
 			return;
-		case "status":
+		}
+		case "status": {
+			const { statusText } = await import("./ui/menu.ts");
 			say(await statusText(manager), "info");
 			return;
+		}
 		case "accounts": {
+			const { emailOf, stateOf } = await import("./ui/menu.ts");
 			const views = await manager.views();
 			say(
 				views
@@ -512,25 +562,32 @@ export async function handle(
 		}
 		case "add": {
 			if (!first) {
+				const { promptAdd } = await import("./ui/menu.ts");
 				await promptAdd(manager, ctx, say);
 				return;
 			}
 			const account = await manager.add(first, rest[0]?.toLowerCase());
 			say(`pi-antigravity-native: added account "${account.id}" as provider agy-${account.alias ?? account.id}`, "info");
 			if (ctx.hasUI && (await ctx.ui.confirm("Sign in now?", `Open the Google sign-in for "${account.id}" in your browser now?`))) {
+				const { runLogin } = await import("./ui/menu.ts");
 				await runLogin(manager, account.id, ctx, say);
 			} else say(`pi-antigravity-native: sign in with /agy-native login ${account.id}`, "info");
 			return;
 		}
-		case "login":
+		case "login": {
+			const { runLogin } = await import("./ui/menu.ts");
 			await runLogin(manager, extra(), ctx, say);
 			return;
-		case "use-agy-login":
+		}
+		case "use-agy-login": {
+			const { runAccountAction } = await import("./ui/menu.ts");
 			await runAccountAction(manager, need(), "googlelogin", ctx, say);
 			return;
+		}
 		case "apikey": {
 			const id = need();
 			if (!ctx.hasUI) throw new Error("setting an API key needs the interactive UI (the key is never taken from the command line)");
+			const { promptApiKey } = await import("./ui/menu.ts");
 			await promptApiKey(manager, id, ctx, say);
 			return;
 		}
@@ -555,21 +612,28 @@ export async function handle(
 		}
 		case "remove": {
 			const id = extra();
-			if (ctx.hasUI) await promptRemove(manager, id, ctx, say);
-			else {
+			if (ctx.hasUI) {
+				const { promptRemove } = await import("./ui/menu.ts");
+				await promptRemove(manager, id, ctx, say);
+			} else {
 				await manager.remove(id, false);
 				say(`pi-antigravity-native: removed account "${id}" (login kept on disk)`, "info");
 			}
 			return;
 		}
-		case "check":
+		case "check": {
+			const { runAccountAction } = await import("./ui/menu.ts");
 			await runAccountAction(manager, first ? need() : DEFAULT_ACCOUNT, "check", ctx, say);
 			return;
+		}
 		case "models": {
 			const id = first ? need() : DEFAULT_ACCOUNT;
 			const check = await manager.check(id); // discovery is cached for a minute, so this is cheap when recent
 			if (!check.ok) say(`pi-antigravity-native: ${check.message}`, "error");
-			else await runAccountAction(manager, id, "models", ctx, say);
+			else {
+				const { runAccountAction } = await import("./ui/menu.ts");
+				await runAccountAction(manager, id, "models", ctx, say);
+			}
 			return;
 		}
 		case "reset":
@@ -579,11 +643,13 @@ export async function handle(
 				say(first ? "pi-antigravity-native: every agy process reset" : "pi-antigravity-native: agy processes and pooled sessions reset", "info");
 			} else {
 				const id = need();
+				const { runAccountAction } = await import("./ui/menu.ts");
 				await runAccountAction(manager, id, "reset", ctx, say);
 				callbacks?.onReset?.(id);
 			}
 			return;
 		case "doctor": {
+			const { doctorText } = await import("./ui/menu.ts");
 			const report = await doctorText(manager, first ? need() : DEFAULT_ACCOUNT, {
 				mode: ctx.mode,
 				usageSourceHealth: callbacks?.usageSourceHealth?.(),
@@ -647,10 +713,13 @@ export async function handle(
 	}
 }
 
-export { AccountManager } from "./account-manager.ts";
+export { AccountManager };
 export { createAgyProvider } from "./provider.ts";
-export { AgyRuntime } from "./runtime.ts";
-export { makeStreamAgy } from "./stream.ts";
+export { AgyRuntime };
+/** Lazily loaded equivalent of `makeStreamAgy` from `./stream.ts`: same synchronous stream API, module loads on first turn. */
+export function makeStreamAgy(runtime: AgyRuntime) {
+	return lazyStreamAgy(runtime);
+}
 export {
 	fetchQuota,
 	parseQuotaJson,

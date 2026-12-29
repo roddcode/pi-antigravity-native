@@ -11,6 +11,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { resolveAgyCommand } from "./acp/command.ts";
+import { DEFAULT_ACCOUNT, type AuthMode } from "./accounts.ts";
 import { AcpProcess } from "./acp/connection.ts";
 import { JsonRpcResponseError } from "./acp/jsonrpc.ts";
 import { ensureAgySettings, ensureStaging, type Staging } from "./acp/staging.ts";
@@ -19,6 +20,15 @@ import type { AgyFeatures } from "./compat/features.ts";
 import type { AgyConfig } from "./config.ts";
 import { ConversationLocks } from "./conversation-lock.ts";
 import { checkConversation, readConversationSteps, ResumeStore } from "./conversation-store.ts";
+import {
+	acquireDiscoveryLock,
+	clearCachedDiscovery,
+	discoveryStateDir,
+	readCachedDiscoverySync,
+	writeCachedDiscovery,
+	type DiscoveryCacheKey,
+	type DiscoveryLockHandle,
+} from "./discovery-cache.ts";
 import { AgyError, describeError, normalizeAgyError } from "./errors.ts";
 import { registerHistoryRewriteHook } from "./pi-context-hook.ts";
 import { isLinearContinuation } from "./transcript.ts";
@@ -115,6 +125,8 @@ export interface PoolOptions {
 	authMethod?: string;
 	/** Reattach continued pi sessions to agy's own stored conversation with `session/resume` (default true). */
 	resume?: boolean;
+	/** Account identity used to key and validate the persisted discovery cache. */
+	discovery?: { accountId: string; authMode: AuthMode };
 	log?: (message: string) => void;
 	onHealth?: (event: HealthEvent) => void;
 	/** Negotiated optional features, read when a session opens (after the handshake). Optional features that need
@@ -149,6 +161,23 @@ function firstDifference(a: readonly string[], b: readonly string[]): number {
 	const n = Math.min(a.length, b.length);
 	for (let i = 0; i < n; i += 1) if (a[i] !== b[i]) return i;
 	return n;
+}
+
+/** Wait `ms` for a discovery lock holder, rejecting promptly when this caller aborts. */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
+	return new Promise<void>((resolve, reject) => {
+		let timer: NodeJS.Timeout;
+		const onAbort = (): void => {
+			clearTimeout(timer);
+			reject(signal.reason ?? new Error("aborted"));
+		};
+		timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
 }
 
 const DISCOVERY_OK_MS = 60_000;
@@ -218,9 +247,38 @@ export class SessionPool {
 		};
 	}
 
-	/** The last successful discovery, without starting anything (menus and status lines). */
+	/** The last successful discovery, without starting anything (menus, status lines and warm provider models). */
 	get cachedDiscovery(): Discovery | undefined {
-		return this.#discovery?.value;
+		if (this.#discovery) return this.#discovery.value;
+		const persisted = this.#readPersistedDiscovery();
+		if (!persisted) return undefined;
+		this.#discovery = { value: persisted, at: Date.now() };
+		return persisted;
+	}
+
+	#discoveryCacheKey(): DiscoveryCacheKey {
+		const identity = this.#options.discovery;
+		return {
+			accountId: identity?.accountId ?? DEFAULT_ACCOUNT,
+			authMode: identity?.authMode ?? "google",
+			command: this.#config.command,
+		};
+	}
+
+	#readPersistedDiscovery(): Discovery | undefined {
+		if (this.#discovery?.error) return undefined;
+		try {
+			return readCachedDiscoverySync(this.#config.home, this.#discoveryCacheKey());
+		} catch {
+			return undefined;
+		}
+	}
+
+	#tryPersistedDiscovery(): Discovery | undefined {
+		const persisted = this.#readPersistedDiscovery();
+		if (!persisted) return undefined;
+		this.#discovery = { value: persisted, at: Date.now() };
+		return persisted;
 	}
 
 	get processAlive(): boolean {
@@ -492,12 +550,16 @@ export class SessionPool {
 				if (cached.error) throw cached.error;
 			}
 		}
+		if (!force) {
+			const persisted = this.#tryPersistedDiscovery();
+			if (persisted) return persisted;
+		}
 		// A discovery whose last waiter already aborted it is on its way out: start a new one instead of joining it
 		// (joining would fail this caller with the previous caller's abort).
 		if (!this.#discovering || this.#discoveryAbort?.signal.aborted) {
 			const controller = new AbortController();
 			this.#discoveryAbort = controller;
-			this.#discovering = this.#runDiscovery(controller.signal).finally(() => {
+			this.#discovering = this.#runDiscovery(controller.signal, force).finally(() => {
 				this.#discovering = undefined;
 				if (this.#discoveryAbort === controller) this.#discoveryAbort = undefined;
 			});
@@ -548,7 +610,7 @@ export class SessionPool {
 		});
 	}
 
-	async #runDiscovery(abortSignal: AbortSignal): Promise<Discovery> {
+	async #runDiscovery(abortSignal: AbortSignal, force: boolean): Promise<Discovery> {
 		this.#inflight += 1;
 		const onAbort = (): void => {
 			// If discovery is the only caller waiting on a process startup/handshake, tear down that hung start at once.
@@ -576,8 +638,30 @@ export class SessionPool {
 				);
 			});
 		};
+		let lock: DiscoveryLockHandle | undefined;
 		try {
 			abortSignal.throwIfAborted();
+			if (!force) {
+				const persisted = this.#tryPersistedDiscovery();
+				if (persisted) return persisted;
+			}
+			const stateDir = discoveryStateDir(this.#config.home, this.#options.discovery?.accountId ?? DEFAULT_ACCOUNT);
+			const waitDeadline = Date.now() + Math.max(1_000, this.#config.controlTimeoutMs);
+			for (;;) {
+				abortSignal.throwIfAborted();
+				lock = await acquireDiscoveryLock(stateDir, { signal: abortSignal });
+				if (lock) break;
+				if (!force) {
+					const persisted = this.#tryPersistedDiscovery();
+					if (persisted) return persisted;
+				}
+				if (Date.now() >= waitDeadline) break; // bounded wait: never hang behind a stuck holder
+				await abortableDelay(50, abortSignal);
+			}
+			if (lock && !force) {
+				const persisted = this.#tryPersistedDiscovery();
+				if (persisted) return persisted;
+			}
 			const proc = await raceAbort(this.#ensureProcess());
 			abortSignal.throwIfAborted();
 			const opening = this.#newSession(proc, { cwd: this.#staging?.workDir ?? this.#config.home });
@@ -607,6 +691,11 @@ export class SessionPool {
 			this.#discovery = { value, at: value.at };
 			this.#touch();
 			this.#options.onHealth?.({ ok: true, version: this.#init?.agentInfo?.version });
+			try {
+				await writeCachedDiscovery(this.#config.home, this.#discoveryCacheKey(), value);
+			} catch (error) {
+				this.#options.log?.(`discovery cache write failed: ${describeError(error)}`);
+			}
 			return value;
 		} catch (error) {
 			if (abortSignal.aborted) throw error;
@@ -615,6 +704,9 @@ export class SessionPool {
 			this.#discovery = { error: wrapped, at: Date.now() };
 			throw wrapped;
 		} finally {
+			if (lock) {
+				await lock.release().catch((error: unknown) => this.#options.log?.(`discovery lock release failed: ${describeError(error)}`));
+			}
 			abortSignal.removeEventListener("abort", onAbort);
 			this.#inflight -= 1;
 			this.#touch();
@@ -1230,6 +1322,9 @@ export class SessionPool {
 		this.#idleTimer = undefined;
 		await Promise.allSettled([...this.#closing, ...this.#recording]);
 		await this.#locks?.releaseAll();
+		await clearCachedDiscovery(this.#config.home, this.#options.discovery?.accountId ?? DEFAULT_ACCOUNT).catch((error: unknown) =>
+			this.#options.log?.(`discovery cache clear failed: ${describeError(error)}`),
+		);
 	}
 
 	/** Apply changed settings that need no restart (limits, timeouts). New timers use them; running ones finish as armed. */

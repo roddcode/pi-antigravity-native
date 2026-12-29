@@ -29,6 +29,7 @@ import {
 	type LoginResult,
 	type RequestLoginCode,
 } from "./accounts.ts";
+import { clearCachedDiscovery } from "./discovery-cache.ts";
 import { describeError, normalizeAgyError, type AgyErrorKind } from "./errors.ts";
 import { describeModels } from "./model-catalog.ts";
 import { createAgyProvider } from "./provider.ts";
@@ -328,6 +329,9 @@ export class AccountManager {
 		const before = runtime?.authMode;
 		await writeApiKey(apiKeyPathsFor(this.home, id).apiKeyFile, value?.trim() || undefined);
 		await this.load(); // re-derives the method; a changed method rebuilds the pool and re-registers the provider
+		// A sign-in mode switch or a replaced key invalidates this account's last-good discovery. The persisted entry is
+		// also rejected by its own authMode/command key, so a failed delete can never leak across modes.
+		await clearCachedDiscovery(this.home, id).catch((error: unknown) => this.default.trace(`discovery cache clear failed: ${describeError(error)}`));
 		const after = this.runtimeFor(id);
 		// A changed method retired the old process; let it exit before the next start reuses the account's log file.
 		if (after && before !== after.authMode) await after.settleRetired();
@@ -385,6 +389,7 @@ export class AccountManager {
 			const runtime = this.#runtimes.get(id);
 			await runtime?.clearUnusable();
 			runtime?.pool.resetDiscovery();
+			await clearCachedDiscovery(this.home, id).catch((error: unknown) => this.default.trace(`discovery cache clear failed: ${describeError(error)}`));
 			const changed = previous && previous.toLowerCase() !== result.email.toLowerCase();
 			return {
 				...result,

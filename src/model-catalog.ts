@@ -5,7 +5,6 @@
 // display name. There is no static catalog: models come only from discovery (or the host's cached catalog).
 
 import type { Model } from "@earendil-works/pi-ai";
-import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import type { AcpConfigOption, AcpConfigOptionValue, AcpNewSessionResult } from "./acp/types.ts";
 
 export const PROVIDER_ID = "agy";
@@ -97,16 +96,18 @@ type Cost = AgyModel["cost"];
 const ZERO_COST: Cost = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 /** Whose list price counts for an agy model id: the model's own vendor first, then the big clouds. */
 const PRICE_PROVIDERS = ["google", "anthropic", "google-vertex", "openai", "opencode", "openrouter"];
+type BuiltinCatalog = typeof import("@earendil-works/pi-ai/providers/all");
 let priceIndex: Map<string, Cost> | undefined;
+let priceLoad: Promise<void> | undefined;
+const EMPTY_PRICES: ReadonlyMap<string, Cost> = new Map();
 
-function prices(): Map<string, Cost> {
-	if (priceIndex) return priceIndex;
+function buildPriceIndex(catalog: BuiltinCatalog): Map<string, Cost> {
 	const index = new Map<string, Cost>();
 	try {
-		const available = new Set<string>(getBuiltinProviders());
+		const available = new Set<string>(catalog.getBuiltinProviders());
 		for (const provider of PRICE_PROVIDERS) {
 			if (!available.has(provider)) continue;
-			for (const model of getBuiltinModels(provider as BuiltinProvider)) {
+			for (const model of catalog.getBuiltinModels(provider as Parameters<BuiltinCatalog["getBuiltinModels"]>[0])) {
 				const cost = model.cost;
 				if (!cost || !(cost.input > 0 || cost.output > 0)) continue;
 				const id = model.id.toLowerCase();
@@ -117,8 +118,30 @@ function prices(): Map<string, Cost> {
 	} catch {
 		// pi-ai's catalog layout changed: every model stays at zero rather than failing registration.
 	}
-	priceIndex = index;
 	return index;
+}
+
+/** Load pi-ai's built-in catalog on demand so extension import stays light when Antigravity is unused. */
+export async function preloadReferenceCosts(): Promise<void> {
+	if (priceIndex) return;
+	if (!priceLoad) {
+		priceLoad = import("@earendil-works/pi-ai/providers/all")
+			.then((catalog) => {
+				priceIndex ??= buildPriceIndex(catalog);
+			})
+			.catch(() => {
+				// A missing or changed catalog degrades to zero cost rather than failing model registration.
+				priceIndex ??= new Map();
+			})
+			.finally(() => {
+				priceLoad = undefined;
+			});
+	}
+	return priceLoad;
+}
+
+function prices(): ReadonlyMap<string, Cost> {
+	return priceIndex ?? EMPTY_PRICES;
 }
 
 /** Reference list price for an agy model, taken from pi's built-in catalog (the same model sold directly by its

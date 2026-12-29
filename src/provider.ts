@@ -11,20 +11,22 @@ import {
 } from "@earendil-works/pi-ai";
 import { CONFIG_ENV_NAMES } from "./config.ts";
 import { labelFor, maskEmail } from "./accounts.ts";
+import { DISCOVERY_CACHE_FRESH_MS } from "./discovery-cache.ts";
+import { lazyStreamAgy } from "./extension-runtime.ts";
 import {
 	describeModels,
 	DEFAULT_IDS,
 	PROVIDER_ID,
+	preloadReferenceCosts,
 	toPiModels,
 	API_ID,
 	type ProviderIds,
 } from "./model-catalog.ts";
 import type { AgyRuntime } from "./runtime.ts";
-import { makeStreamAgy } from "./stream.ts";
 
 const SOURCE = "Antigravity (agy)";
 /** Reuse a persisted catalog without spawning `agy acp` during routine startup refreshes while it is still fresh. */
-export const STORED_CATALOG_FRESH_MS = 24 * 60 * 60 * 1_000;
+export const STORED_CATALOG_FRESH_MS = DISCOVERY_CACHE_FRESH_MS;
 
 async function providerEnvironment(ctx: AuthContext): Promise<ProviderEnv | undefined> {
 	const env: ProviderEnv = {};
@@ -54,7 +56,7 @@ export function createAgyProvider(runtime: AgyRuntime) {
 	let discoveredIds: Set<string> | undefined = cachedDiscovery
 		? new Set(known.map((descriptor) => descriptor.id))
 		: undefined;
-	const streamAgy = makeStreamAgy(runtime);
+	const streamAgy = lazyStreamAgy(runtime);
 	const externalOAuthMarker = () => ({
 		type: "oauth" as const,
 		access: "agy-external",
@@ -114,6 +116,7 @@ export function createAgyProvider(runtime: AgyRuntime) {
 			runtime.trace("provider.fetchModels");
 			const discovery = await runtime.pool.discover(Boolean(context.force), context.signal);
 			context.signal.throwIfAborted();
+			await preloadReferenceCosts();
 			return toPiModels(describeModels(discovery), runtime.observedWindows, ids);
 		},
 		filterModels(models) {
