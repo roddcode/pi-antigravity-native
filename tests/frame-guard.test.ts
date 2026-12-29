@@ -8,13 +8,20 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { AcpProcess } from "../src/acp/connection.ts";
 import { MAX_FRAME_BYTES } from "../src/acp/frame-guard.ts";
-import { JsonRpcSession } from "../src/acp/jsonrpc.ts";
+import { JsonRpcResponseError, JsonRpcSession } from "../src/acp/jsonrpc.ts";
 
 /** One over-cap string, built once: allocating 32MiB per test would dominate the file. */
 let asciiFlood: string | undefined;
 function overCap(): string {
 	return (asciiFlood ??= "x".repeat(MAX_FRAME_BYTES + 1));
+}
+
+/** Two-byte UTF-8 flood whose UTF-16 length fits the cap while its UTF-8 bytes do not. */
+let multiByteFlood: string | undefined;
+function multiByteOverCap(): string {
+	return (multiByteFlood ??= "é".repeat(Math.ceil(MAX_FRAME_BYTES / 2) + 1));
 }
 
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -125,4 +132,295 @@ test("inbound cap unchanged: a flood with no newline still aborts with the overf
 	assert.equal(overflow.length, 1);
 	assert.match(overflow[0]!, /^33554433 bytes buffered with no newline \(cap 33554432\)$/);
 	assert.equal(rpc.parseErrors, 0);
+});
+
+test("inbound validation: non-RPC JSON shapes do not throw, count parse errors, and the session keeps serving", async () => {
+	const written: string[] = [];
+	const errors: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame), onParseError: (line) => errors.push(line) });
+
+	const invalid = ["null", "42", '"hi"', "true", "[1,2]", '{"method":123}', '{"id":1,"error":"boom"}'];
+	const failures: string[] = [];
+	for (const raw of invalid) {
+		const before = rpc.parseErrors;
+		try {
+			rpc.feed(`${raw}\n`);
+		} catch (error) {
+			failures.push(`${raw} threw ${String(error)}`);
+		}
+		const delta = rpc.parseErrors - before;
+		if (delta !== 1) failures.push(`${raw} incremented parseErrors by ${delta}`);
+	}
+	assert.deepEqual(failures, []);
+	assert.equal(rpc.parseErrors, invalid.length);
+	assert.equal(errors.length, invalid.length);
+
+	// The reader loop survives every rejected shape: a later valid response still resolves.
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const sent = JSON.parse(written.at(-1)!) as { id: number };
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: sent.id, result: { sessionId: "s1" } })}\n`);
+	assert.deepEqual(await pending, { sessionId: "s1" });
+	assert.equal(rpc.parseErrors, invalid.length);
+});
+
+test("inbound validation: a malformed response error rejects the pending call with a normalized error", async () => {
+	const written: string[] = [];
+	const errors: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame), onParseError: (line) => errors.push(line) });
+
+	const first = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const firstId = (JSON.parse(written[0]!) as { id: number }).id;
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: firstId, error: "boom" })}\n`);
+	await assert.rejects(first, (error: unknown) => {
+		assert.ok(error instanceof JsonRpcResponseError);
+		assert.equal(error.code, -32603);
+		assert.equal(error.message, "boom");
+		return true;
+	});
+
+	const second = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const secondId = (JSON.parse(written[1]!) as { id: number }).id;
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: secondId, error: { code: "E", message: 42 } })}\n`);
+	await assert.rejects(second, (error: unknown) => {
+		assert.ok(error instanceof JsonRpcResponseError);
+		assert.equal(error.code, -32603);
+		assert.equal(error.message, "42");
+		return true;
+	});
+	assert.equal(rpc.parseErrors, 2);
+	assert.equal(errors.length, 2);
+
+	// Still alive after malformed errors.
+	const later = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const laterId = (JSON.parse(written[2]!) as { id: number }).id;
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id: laterId, result: { ok: true } })}\n`);
+	assert.deepEqual(await later, { ok: true });
+});
+
+test("inbound validation: a well-formed error response keeps its code, message and data", async () => {
+	const written: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame) });
+
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32602, message: "bad params", data: { field: "cwd" } } })}\n`);
+	await assert.rejects(pending, (error: unknown) => {
+		assert.ok(error instanceof JsonRpcResponseError);
+		assert.equal(error.code, -32602);
+		assert.equal(error.message, "bad params");
+		assert.deepEqual(error.data, { field: "cwd" });
+		return true;
+	});
+	assert.equal(rpc.parseErrors, 0);
+});
+
+test("inbound cap: a multi-byte frame under the UTF-16 limit but over the UTF-8 cap overflows unterminated", async () => {
+	const payload = multiByteOverCap();
+	assert.ok(payload.length <= MAX_FRAME_BYTES, "code units stay under the cap");
+	assert.ok(Buffer.byteLength(payload, "utf8") > MAX_FRAME_BYTES, "UTF-8 bytes exceed the cap");
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: () => {}, onOverflow: (detail) => overflow.push(detail) });
+
+	const pending = rpc.request("session/prompt", { prompt: "hi" }, 100);
+	rpc.feed(payload);
+
+	await assert.rejects(pending, /stdout frame overflow/);
+	assert.equal(overflow.length, 1);
+	assert.equal(
+		overflow[0],
+		`${Buffer.byteLength(payload, "utf8")} bytes buffered with no newline (cap ${MAX_FRAME_BYTES})`,
+	);
+});
+
+test("inbound cap: a multi-byte frame under the UTF-16 limit but over the UTF-8 cap overflows newline-terminated", async () => {
+	const payload = multiByteOverCap();
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: () => {}, onOverflow: (detail) => overflow.push(detail) });
+
+	const pending = rpc.request("session/prompt", { prompt: "hi" }, 100);
+	rpc.feed(`${payload}\n`);
+
+	await assert.rejects(pending, /stdout frame overflow/);
+	assert.equal(overflow.length, 1);
+	assert.equal(overflow[0], `${Buffer.byteLength(payload, "utf8")} bytes in frame (cap ${MAX_FRAME_BYTES})`);
+});
+
+test("inbound cap: a multi-byte frame split across chunks is bounded by UTF-8 bytes", async () => {
+	const payload = multiByteOverCap();
+	const cut = Math.floor(payload.length / 2) + 1;
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: () => {}, onOverflow: (detail) => overflow.push(detail) });
+
+	const pending = rpc.request("session/prompt", { prompt: "hi" }, 100);
+	rpc.feed(payload.slice(0, cut));
+	assert.equal(overflow.length, 0, "the first half is still under the cap");
+	rpc.feed(`${payload.slice(cut)}\n`);
+
+	await assert.rejects(pending, /stdout frame overflow/);
+	assert.equal(overflow.length, 1);
+	assert.match(overflow[0]!, /^\d+ bytes in frame \(cap 33554432\)$/);
+});
+
+test("inbound cap: a UTF-8 byte-counted frame at the exact cap parses even when split inside a surrogate pair", async () => {
+	const written: string[] = [];
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({
+		send: (frame) => written.push(frame),
+		onOverflow: (detail) => overflow.push(detail),
+	});
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	const prefix = `{"jsonrpc":"2.0","id":${id},"result":{"d":"`;
+	const suffix = `"}}`;
+	const budget = MAX_FRAME_BYTES - Buffer.byteLength(prefix, "utf8") - Buffer.byteLength(suffix, "utf8");
+	const emojiCount = Math.floor(budget / 4);
+	const data = "😀".repeat(emojiCount) + "x".repeat(budget - emojiCount * 4);
+	const frame = `${prefix}${data}${suffix}`;
+	assert.equal(Buffer.byteLength(frame, "utf8"), MAX_FRAME_BYTES);
+	const cut = prefix.length + 1;
+	assert.ok((frame.charCodeAt(cut - 1) & 0xfc00) === 0xd800, "split leaves a high surrogate at the chunk boundary");
+	assert.ok((frame.charCodeAt(cut) & 0xfc00) === 0xdc00, "next chunk starts with the low surrogate");
+
+	rpc.feed(frame.slice(0, cut));
+	rpc.feed(`${frame.slice(cut)}\n`);
+	assert.deepEqual(overflow, []);
+	assert.equal(rpc.parseErrors, 0);
+	const result = (await pending) as { d: string };
+	assert.equal(result.d, data);
+});
+
+test("inbound cap: two valid 17 MiB frames delivered in one feed both parse with no overflow", async () => {
+	const data = "x".repeat(17 * 1024 * 1024);
+	const written: string[] = [];
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame), onOverflow: (detail) => overflow.push(detail) });
+
+	const first = rpc.request("session/a", {}, 5_000);
+	const second = rpc.request("session/b", {}, 5_000);
+	const firstId = (JSON.parse(written[0]!) as { id: number }).id;
+	const secondId = (JSON.parse(written[1]!) as { id: number }).id;
+	const frameA = `{"jsonrpc":"2.0","id":${firstId},"result":{"data":"${data}"}}`;
+	const frameB = `{"jsonrpc":"2.0","id":${secondId},"result":{"data":"${data}"}}`;
+	const bytesA = Buffer.byteLength(frameA, "utf8");
+	const bytesB = Buffer.byteLength(frameB, "utf8");
+	assert.ok(bytesA < MAX_FRAME_BYTES && bytesB < MAX_FRAME_BYTES);
+	assert.ok(bytesA + bytesB > MAX_FRAME_BYTES, "the combined feed exceeds the per-frame cap");
+
+	rpc.feed(`${frameA}\n${frameB}\n`);
+	const [resA, resB] = await Promise.all([first, second]);
+	assert.equal((resA as { data: string }).data.length, data.length);
+	assert.equal((resB as { data: string }).data.length, data.length);
+	assert.deepEqual(overflow, []);
+	assert.equal(rpc.parseErrors, 0);
+	assert.equal(rpc.pendingCount, 0);
+});
+
+test("inbound cap: a valid frame then an oversized frame in one feed resolves the first and overflows the second", async () => {
+	const written: string[] = [];
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame), onOverflow: (detail) => overflow.push(detail) });
+
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	const valid = JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } });
+	rpc.feed(`${valid}\n${overCap()}\n`);
+
+	assert.deepEqual(await pending, { ok: true });
+	assert.equal(overflow.length, 1);
+	assert.equal(overflow[0], `${MAX_FRAME_BYTES + 1} bytes in frame (cap ${MAX_FRAME_BYTES})`);
+	assert.equal(rpc.parseErrors, 0);
+	await assert.rejects(rpc.request("session/new", {}), /connection aborted/);
+});
+
+test("inbound cap: a valid frame then an oversized unterminated tail in one feed resolves the first and overflows the tail", async () => {
+	const written: string[] = [];
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame), onOverflow: (detail) => overflow.push(detail) });
+
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	const valid = JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } });
+	rpc.feed(`${valid}\n${overCap()}`);
+
+	assert.deepEqual(await pending, { ok: true });
+	assert.equal(overflow.length, 1);
+	assert.equal(overflow[0], `${MAX_FRAME_BYTES + 1} bytes buffered with no newline (cap ${MAX_FRAME_BYTES})`);
+	assert.equal(rpc.parseErrors, 0);
+	await assert.rejects(rpc.request("session/new", {}), /connection aborted/);
+});
+
+/** An inline fake ACP child used only by the connection stdout-guard tests below. */
+function fakeAcpScript(onInitialize: string): string {
+	return `
+process.stdin.setEncoding("utf8");
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      ${onInitialize}
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+}
+
+const validInitializeResponse = (delayMs: number): string =>
+	`setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n"), ${delayMs});`;
+
+test("connection guard: malformed stdout frames do not crash AcpProcess and later frames still resolve", async () => {
+	const script = fakeAcpScript(
+		`process.stdout.write("null\\n");\n      ${validInitializeResponse(0)}`,
+	);
+	const proc = AcpProcess.start({
+		command: process.execPath,
+		args: ["-e", script],
+		cwd: process.cwd(),
+		controlTimeoutMs: 5_000,
+		env: process.env,
+	});
+	try {
+		const result = await proc.initialize();
+		assert.equal(result.protocolVersion, 1);
+		assert.match(proc.lastError ?? "", /unparseable ACP line: null/);
+		assert.equal(proc.alive, true);
+	} finally {
+		await proc.dispose();
+	}
+});
+
+test("connection guard: an unexpected exception from feed is caught and stdout handling continues", async () => {
+	const originalFeed = JsonRpcSession.prototype.feed;
+	let feedCalls = 0;
+	JsonRpcSession.prototype.feed = function (this: JsonRpcSession, chunk: string): void {
+		feedCalls += 1;
+		if (feedCalls === 1) throw new Error("unexpected feed failure");
+		return originalFeed.call(this, chunk);
+	};
+	const script = fakeAcpScript(
+		`process.stdout.write("noise-frame\\n");\n      ${validInitializeResponse(25)}`,
+	);
+	let proc: AcpProcess | undefined;
+	try {
+		proc = AcpProcess.start({
+			command: process.execPath,
+			args: ["-e", script],
+			cwd: process.cwd(),
+			controlTimeoutMs: 5_000,
+			env: process.env,
+		});
+		const result = await proc.initialize();
+		assert.equal(result.protocolVersion, 1);
+		assert.match(proc.lastError ?? "", /unexpected feed failure/);
+		assert.equal(feedCalls >= 2, true, "stdout kept feeding after the caught exception");
+	} finally {
+		JsonRpcSession.prototype.feed = originalFeed;
+		await proc?.dispose();
+	}
 });

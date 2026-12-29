@@ -57,6 +57,44 @@ interface Pending {
 	method: string;
 }
 
+function isHighSurrogate(code: number): boolean {
+	return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+	return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidErrorShape(value: unknown): value is JsonRpcErrorShape {
+	return (
+		isPlainObject(value) &&
+		typeof value.code === "number" &&
+		Number.isFinite(value.code) &&
+		typeof value.message === "string"
+	);
+}
+
+function normalizeJsonRpcError(raw: unknown): JsonRpcErrorShape {
+	if (isPlainObject(raw)) {
+		const code = typeof raw.code === "number" && Number.isFinite(raw.code) ? raw.code : -32603;
+		const message =
+			typeof raw.message === "string"
+				? raw.message
+				: raw.message === undefined
+					? "malformed JSON-RPC error"
+					: String(raw.message);
+		const normalized: JsonRpcErrorShape = { code, message };
+		if ("data" in raw) normalized.data = raw.data;
+		return normalized;
+	}
+	if (typeof raw === "string") return { code: -32603, message: raw };
+	return { code: -32603, message: `malformed JSON-RPC error: ${JSON.stringify(raw) ?? String(raw)}` };
+}
+
 export class JsonRpcSession {
 	#send: SendFn;
 	#opts: JsonRpcSessionOptions;
@@ -64,7 +102,9 @@ export class JsonRpcSession {
 	#nextId = 1;
 	#aborted = false;
 	#overflowed = false;
-	#lineBuf = "";
+	#lineParts: string[] = [];
+	#lineBytes = 0;
+	#lineEndsWithHighSurrogate = false;
 	parseErrors = 0;
 
 	constructor(opts: JsonRpcSessionOptions) {
@@ -74,56 +114,128 @@ export class JsonRpcSession {
 
 	/** Feed raw transport bytes. Stdio chunks are NOT newline-aligned: bytes
 	 *  are buffered and only complete lines are parsed (a frame split across a
-	 *  64KB pipe boundary must never be dropped). The buffer is capped: a peer
-	 *  flooding stdout with no newline breaches the cap and the session dies
-	 *  (onOverflow + abortAll), it never grows without bound. */
+	 *  64KB pipe boundary must never be dropped). Each frame is capped in UTF-8
+	 *  bytes independently: a peer flooding stdout with no newline breaches the
+	 *  cap and the session dies (onOverflow + abortAll), it never grows without
+	 *  bound, while multiple valid frames in one chunk are not summed. */
 	feed(chunk: string): void {
-		if (this.#overflowed) return;
-		this.#lineBuf += chunk;
-		if (this.#lineBuf.length > MAX_FRAME_BYTES) {
-			const detail = `${this.#lineBuf.length} bytes buffered with no newline (cap ${MAX_FRAME_BYTES})`;
-			this.#overflow(detail);
+		if (this.#overflowed || chunk.length === 0) return;
+		let pos = 0;
+		while (pos < chunk.length) {
+			const newline = chunk.indexOf("\n", pos);
+			if (newline < 0) {
+				this.#appendPartial(chunk.slice(pos));
+				return;
+			}
+			const fragment = chunk.slice(pos, newline);
+			const bytes = this.#fragmentBytes(fragment);
+			const total = this.#lineBytes + bytes;
+			if (total > MAX_FRAME_BYTES) {
+				this.#overflow(`${total} bytes in frame (cap ${MAX_FRAME_BYTES})`);
+				return;
+			}
+			let line: string;
+			if (this.#lineParts.length === 0) {
+				line = fragment;
+			} else {
+				if (fragment.length > 0) this.#lineParts.push(fragment);
+				line = this.#lineParts.join("");
+			}
+			this.#resetLine();
+			this.#processLine(line);
+			if (this.#overflowed) return;
+			pos = newline + 1;
+		}
+	}
+
+	#fragmentBytes(fragment: string): number {
+		let bytes = Buffer.byteLength(fragment, "utf8");
+		// A surrogate pair split across chunks was counted as two 3-byte
+		// replacement chars; joined, the pair is 4 bytes. Correct the overlap.
+		if (this.#lineEndsWithHighSurrogate && fragment.length > 0 && isLowSurrogate(fragment.charCodeAt(0))) {
+			bytes -= 2;
+		}
+		return bytes;
+	}
+
+	#appendPartial(fragment: string): void {
+		if (fragment.length === 0) return;
+		const bytes = this.#fragmentBytes(fragment);
+		const total = this.#lineBytes + bytes;
+		if (total > MAX_FRAME_BYTES) {
+			this.#overflow(`${total} bytes buffered with no newline (cap ${MAX_FRAME_BYTES})`);
 			return;
 		}
-		const lines = this.#lineBuf.split("\n");
-		this.#lineBuf = lines.pop() ?? "";
-		for (const raw of lines) {
-			const line = raw.trim();
-			if (!line) continue;
-			// Known foreign noise (e.g. the Chromium launcher behind a browser
-			// login) is dropped before parsing, not counted as a parse error.
-			if (isKnownNoiseLine(line)) continue;
-			let msg: JsonRpcIncoming;
-			try {
-				msg = JSON.parse(line) as JsonRpcIncoming;
-			} catch {
-				// A noise FRAGMENT without its newline glued itself onto the next
-				// real frame; strip everything up to the marker and re-parse.
-				const repaired = stripGluedNoise(line);
-				if (repaired) {
-					try {
-						msg = JSON.parse(repaired) as JsonRpcIncoming;
-					} catch {
-						this.parseErrors += 1;
-						this.#opts.onParseError?.(line.slice(0, 200));
-						continue;
-					}
-				} else {
-					// Malformed lines are counted and dropped, never fatal (the
-					// parseAgyLine lesson: a chatty banner must not kill the reader
-					// loop).
-					this.parseErrors += 1;
-					this.#opts.onParseError?.(line.slice(0, 200));
-					continue;
-				}
+		this.#lineParts.push(fragment);
+		this.#lineBytes = total;
+		this.#lineEndsWithHighSurrogate = isHighSurrogate(fragment.charCodeAt(fragment.length - 1));
+	}
+
+	#resetLine(): void {
+		this.#lineParts = [];
+		this.#lineBytes = 0;
+		this.#lineEndsWithHighSurrogate = false;
+	}
+
+	#recordParseError(line: string): void {
+		this.parseErrors += 1;
+		this.#opts.onParseError?.(line.slice(0, 200));
+	}
+
+	#processLine(raw: string): void {
+		const line = raw.trim();
+		if (!line) return;
+		// Known foreign noise (e.g. the Chromium launcher behind a browser
+		// login) is dropped before parsing, not counted as a parse error.
+		if (isKnownNoiseLine(line)) return;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(line);
+		} catch {
+			// A noise FRAGMENT without its newline glued itself onto the next
+			// real frame; strip everything up to the marker and re-parse.
+			const repaired = stripGluedNoise(line);
+			if (!repaired) {
+				// Malformed lines are counted and dropped, never fatal (the
+				// parseAgyLine lesson: a chatty banner must not kill the reader
+				// loop).
+				this.#recordParseError(line);
+				return;
 			}
-			this.#handleMessage(msg);
+			try {
+				parsed = JSON.parse(repaired);
+			} catch {
+				this.#recordParseError(line);
+				return;
+			}
 		}
+		this.#dispatchParsed(parsed, line);
+	}
+
+	#dispatchParsed(parsed: unknown, line: string): void {
+		if (!isPlainObject(parsed)) {
+			this.#recordParseError(line);
+			return;
+		}
+		if (parsed.method !== undefined && typeof parsed.method !== "string") {
+			this.#recordParseError(line);
+			return;
+		}
+		if (parsed.id !== undefined && parsed.id !== null && typeof parsed.id !== "string" && typeof parsed.id !== "number") {
+			this.#recordParseError(line);
+			return;
+		}
+		let msg = parsed as JsonRpcIncoming;
+		if (parsed.error !== undefined && parsed.error !== null) {
+			if (!isValidErrorShape(parsed.error)) this.#recordParseError(line);
+			msg = { ...msg, error: normalizeJsonRpcError(parsed.error) };
+		}
+		this.#handleMessage(msg);
 	}
 
 	#overflow(detail: string): void {
 		this.#overflowed = true;
-		this.#lineBuf = "";
+		this.#resetLine();
 		// Aborting first gives pending requests the typed overflow reason; the
 		// transport's own teardown afterwards is a no-op on the empty map.
 		this.abortAll(`stdout frame overflow: ${detail}`);

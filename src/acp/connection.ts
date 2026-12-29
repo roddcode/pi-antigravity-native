@@ -146,7 +146,13 @@ export class AcpProcess {
 			this.child.once("error", (error) => finish({ code: null, signal: null, spawnError: error.message }));
 		});
 		this.child.stdout?.setEncoding("utf8");
-		this.child.stdout?.on("data", (chunk: string) => this.#rpc.feed(chunk));
+		this.child.stdout?.on("data", (chunk: string) => {
+			try {
+				this.#rpc.feed(chunk);
+			} catch (error) {
+				this.#lastError = `stdout processing failed: ${error instanceof Error ? error.message : String(error)}`;
+			}
+		});
 		this.child.stderr?.setEncoding("utf8");
 		this.child.stderr?.on("data", (chunk: string) => {
 			this.#stderrTail = (this.#stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
