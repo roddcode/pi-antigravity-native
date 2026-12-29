@@ -331,13 +331,13 @@ export function deriveFeatures(init: unknown, matrix: CompatMatrix): FeatureRepo
 /** What the user can do about each stop-the-provider problem. */
 const ACTION: Record<ProblemCode, string> = {
 	"not-agy":
-		"Point AGY_BIN at the real agy binary (default: %LOCALAPPDATA%\\agy\\bin\\agy.exe), or reinstall it with `agy update`. pi-antigravity-native is not a replacement for agy and never talks to anything else.",
+		"Point PI_AGY_COMMAND (or AGY_BIN) at the real Antigravity `agy` binary, or install the official Antigravity CLI (`agy update` if it is already installed). pi-antigravity-native is not a replacement for agy and never talks to anything else.",
 	protocol:
 		"Update the bridge (`pi update --extensions`, or `npm i -g @roddcode/pi-antigravity-native@latest`) so it speaks that protocol; if no bridge release does yet, install an agy release that speaks the supported protocol and pin it (see `agy changelog`).",
 	"below-minimum":
-		"Run `agy update`, then `npm run compat:probe` (free, no model call) to confirm the new version. If this account must stay on the old release, install an older pi-antigravity-native release instead.",
+		"Run `agy update`, then run /agy-native setup again to confirm the new version. If this account must stay on the old release, install an older pi-antigravity-native release instead.",
 	"known-bad":
-		"Run `agy update` to move to a tested release (compat/matrix.json lists the version as known-bad), then re-run `npm run compat:probe` and `node --test tests/*.test.ts` before switching back.",
+		"Run `agy update` to move to a tested release, then run /agy-native setup again before switching back. If `agy update` still installs this version, install the official Antigravity CLI from https://antigravity.google/docs/getting-started/?tab=cli.",
 };
 
 const problemRank = (problem: string): number => {

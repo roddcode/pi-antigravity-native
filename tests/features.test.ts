@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deriveFeatures, formatFeatureReport } from "../src/compat/features.ts";
+import { AgyCompatError, assertUsable, deriveFeatures, formatFeatureReport } from "../src/compat/features.ts";
 import type { CompatMatrix } from "../src/compat/matrix.ts";
 
 const MATRIX: CompatMatrix = {
@@ -45,6 +45,61 @@ test("deriveFeatures: audio and session/fork come from initialize capabilities i
 	);
 	assert.equal(snake.features.audio, true);
 	assert.equal(snake.features.sessionFork, true);
+});
+
+function compatibilityError(report: ReturnType<typeof deriveFeatures>): AgyCompatError {
+	try {
+		assertUsable(report);
+	} catch (error) {
+		if (error instanceof AgyCompatError) return error;
+		throw error;
+	}
+	assert.fail("expected assertUsable to throw");
+}
+
+test("assertUsable: user-facing actions use setup and agy update instead of developer-only probes", () => {
+	const init = (version: string): unknown => ({
+		protocolVersion: 1,
+		agentInfo: { name: "Antigravity ACP Server", version },
+		agentCapabilities: {},
+		authMethods: [{ id: "gemini-api-key" }],
+	});
+	const below = compatibilityError(deriveFeatures(init("1.4.0"), MATRIX));
+	assert.equal(below.code, "below-minimum");
+	assert.match(below.message, /agy update/);
+	assert.match(below.message, /\/agy-native setup/);
+	assert.equal(below.message.includes("npm run compat:probe"), false);
+	assert.equal(below.message.includes("node --test"), false);
+
+	const knownBadMatrix: CompatMatrix = {
+		...MATRIX,
+		agy: { ...MATRIX.agy, knownBad: [{ version: "1.6.1", reason: "breaks session/new" }] },
+	};
+	const knownBad = compatibilityError(deriveFeatures(init("1.6.1"), knownBadMatrix));
+	assert.equal(knownBad.code, "known-bad");
+	assert.match(knownBad.message, /agy update/);
+	assert.match(knownBad.message, /\/agy-native setup/);
+	assert.match(knownBad.message, /breaks session\/new/);
+	assert.equal(knownBad.message.includes("npm run compat:probe"), false);
+	assert.equal(knownBad.message.includes("node --test"), false);
+
+	const notAgy = compatibilityError(
+		deriveFeatures(
+			{
+				protocolVersion: 1,
+				agentInfo: { name: "Other ACP Server", version: "1.0.0" },
+				agentCapabilities: {},
+				authMethods: [],
+			},
+			MATRIX,
+		),
+	);
+	assert.equal(notAgy.code, "not-agy");
+	assert.match(notAgy.message, /PI_AGY_COMMAND/);
+	assert.match(notAgy.message, /AGY_BIN/);
+	assert.match(notAgy.message, /official Antigravity CLI/i);
+	assert.equal(notAgy.message.includes("%LOCALAPPDATA%"), false);
+	assert.equal(notAgy.message.includes("\\agy\\bin\\agy.exe"), false);
 });
 
 test("deriveFeatures: audio is strict true, and absent/false session/fork warns only about fork", () => {

@@ -34,6 +34,11 @@ const linesMatching = (lines: string[], prefix: string): string[] => lines.filte
 /** A runtime stub whose handshake succeeds without starting agy, so report content can be tested in isolation. */
 function stubRuntime(
 	status: Partial<{ alive: boolean; pid: number | undefined; idle: number; busy: number; stderrTail: string; lastError: string | undefined }> = {},
+	inspectCommand?: () => Promise<{
+		command: string;
+		resolvedPath: string | undefined;
+		source: "explicit" | "path" | "default-location" | "missing";
+	}>,
 ): AgyRuntime {
 	return {
 		config: { command: "agy" },
@@ -43,6 +48,7 @@ function stubRuntime(
 		authMode: "google",
 		observedWindows: new Map<string, number>(),
 		report: undefined,
+		...(inspectCommand ? { inspectCommand } : {}),
 		pool: {
 			discover: async () => ({ configOptions: [], models: { availableModels: [] } }),
 			status: () => ({ alive: false, pid: undefined, idle: 0, busy: 0, stderrTail: "", ...status }),
@@ -85,11 +91,28 @@ test("doctor: an API-key runtime reports its own sign-in method, not the subscri
 	);
 });
 
+test("doctor: shows the sanitized resolved agy binary and its source", async () => {
+	const resolved = path.join(os.homedir(), ".local", "bin", "agy");
+	const runtime = stubRuntime({}, async () => ({ command: "agy", resolvedPath: resolved, source: "default-location" }));
+	const report = await buildDoctor(runtime);
+	const line = linesMatching(report.lines, "binary: ");
+	assert.equal(line.length, 1, `one resolved binary line:\n${report.lines.join("\n")}`);
+	assert.equal(line[0], "binary: ~/.local/bin/agy (default location)");
+	assert.equal(report.lines.join("\n").includes(os.homedir()), false, `home path is redacted:\n${report.lines.join("\n")}`);
+});
+
+test("doctor: reports a missing resolved binary cleanly", async () => {
+	const runtime = stubRuntime({}, async () => ({ command: "agy", resolvedPath: undefined, source: "missing" }));
+	const report = await buildDoctor(runtime);
+	assert.ok(report.lines.includes("binary: not found"), `missing binary is stated:\n${report.lines.join("\n")}`);
+});
+
 test("doctor: the handshake failure it prints is sanitized, like every other path in the report", async () => {
 	await withRuntime(async (runtime) => {
 		const report = await buildDoctor(runtime, { force: true });
 		assert.equal(report.ok, false);
 		const text = report.lines.join("\n");
+		assert.ok(report.lines.includes("binary: not found"), `a missing executable is named:\n${text}`);
 		const failed = linesMatching(report.lines, "login/handshake: FAILED");
 		assert.equal(failed.length, 1, `one failure line:\n${text}`);
 		// The real failure names the missing executable by absolute path: the same fact, redacted to `~`.

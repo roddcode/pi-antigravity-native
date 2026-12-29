@@ -1,6 +1,7 @@
 // `/agy-native doctor` and `/agy-native status`: a sanitized plain-text report built only from the runtime's own state
 // plus one cached handshake. No model call, no quota burned.
 
+import { commandSourceLabel } from "./acp/command.ts";
 import { formatFeatureReport } from "./compat/features.ts";
 import { historyRewriteHookCount } from "./pi-context-hook.ts";
 import { describeModels, toPiModels } from "./model-catalog.ts";
@@ -59,6 +60,18 @@ export async function buildDoctor(runtime: AgyRuntime, options: DoctorOptions = 
 		`host: ${detectHost(options.mode)}   platform: ${process.platform}/${process.arch}   node: ${process.version}   transport: agy acp`,
 	);
 	lines.push(`command: ${sanitizePath(runtime.config.command)}   state dir: ${sanitizePath(runtime.stateDir)}`);
+	try {
+		if (typeof runtime.inspectCommand === "function") {
+			const inspection = await runtime.inspectCommand();
+			if (inspection.resolvedPath) {
+				lines.push(`binary: ${sanitizePath(inspection.resolvedPath)} (${commandSourceLabel(inspection.source)})`);
+			} else {
+				lines.push("binary: not found");
+			}
+		}
+	} catch {
+		// Binary inspection is diagnostic only; the report still carries the configured command.
+	}
 	// The sign-in method is what `agy` was started with and what decides quota addressability (see
 	// `quotaUnavailableReason`), so the report states it instead of leaving it inferred from an absent account line.
 	lines.push(

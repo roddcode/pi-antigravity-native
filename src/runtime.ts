@@ -20,7 +20,7 @@ import {
 	type AuthMode,
 	type Identity,
 } from "./accounts.ts";
-import { findAgyCommand } from "./acp/command.ts";
+import { inspectAgyCommand, type AgyCommandInspection } from "./acp/command.ts";
 import type { AcpProcess } from "./acp/connection.ts";
 import type { AcpInitializeResult } from "./acp/types.ts";
 import { AgyCompatError, assertUsable, deriveFeatures, type AgyFeatures, type FeatureReport } from "./compat/features.ts";
@@ -74,7 +74,7 @@ export class AgyRuntime {
 	#noticed = new Set<string>();
 	/** The agy log each extra-account process was started with (one file per start). */
 	readonly #logOf = new WeakMap<AcpProcess, string>();
-	#commandCheck: { command: string; at: number; result: Promise<string | undefined> } | undefined;
+	#commandCheck: { command: string; at: number; result: Promise<AgyCommandInspection> } | undefined;
 	#hintRecorded = false;
 	#disposed = false;
 	/** Disposals of pools replaced by applyEnv; dispose() waits for them so no old agy process outlives pi. */
@@ -395,8 +395,8 @@ export class AgyRuntime {
 	 *  not find agy logged out or too old (within UNUSABLE_HINT_MS). pi waits for this during startup, so it must not
 	 *  start agy; the handshake happens on first real use and records the outcome. */
 	async availability(): Promise<{ available: boolean; reason?: string }> {
-		const found = await this.#findCommand();
-		if (!found) {
+		const inspection = await this.inspectCommand();
+		if (!inspection.resolvedPath) {
 			return { available: false, reason: `agy was not found (command "${this.config.command}"); install the Antigravity CLI or set PI_AGY_COMMAND` };
 		}
 		if (this.authMode === "api-key" && !(await this.resolveApiKey())) {
@@ -422,21 +422,21 @@ export class AgyRuntime {
 		this.onNotice?.(lines.join(" "), "warning");
 	}
 
-	#findCommand(): Promise<string | undefined> {
+	/** Filesystem-only resolution of the configured agy command (no process); cached with availability and a short
+	 *  negative re-check so installing agy later is noticed. */
+	async inspectCommand(): Promise<AgyCommandInspection> {
 		const cached = this.#commandCheck;
 		const fresh = cached && cached.command === this.config.command;
 		if (fresh) {
-			// A negative answer is re-checked after a short while so installing agy later is noticed.
-			return cached.result.then((found) => {
-				if (found || Date.now() - cached.at < NOT_FOUND_RECHECK_MS) return found;
-				return this.#startCommandCheck();
-			});
+			const inspection = await cached.result;
+			if (inspection.resolvedPath || Date.now() - cached.at < NOT_FOUND_RECHECK_MS) return inspection;
+			return this.#startCommandCheck();
 		}
 		return this.#startCommandCheck();
 	}
 
-	#startCommandCheck(): Promise<string | undefined> {
-		const result = findAgyCommand(this.config.command, this.#options.env ?? process.env);
+	#startCommandCheck(): Promise<AgyCommandInspection> {
+		const result = inspectAgyCommand(this.config.command, this.#options.env ?? process.env);
 		this.#commandCheck = { command: this.config.command, at: Date.now(), result };
 		return result;
 	}
