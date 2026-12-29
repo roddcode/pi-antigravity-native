@@ -127,6 +127,7 @@ whether you hit a limit or Google had no free capacity. Subagents do not get the
 | **Your quota in sight.** Gentle Shell shows it in its own view; Pi shows it in the status bar and warns when 20% is left and when it runs out | Reading it spends no tokens, and each Google account has its own numbers |
 | **Long tools can finish.** The model's turn ends before Pi runs a tool | A long test suite is never waiting inside the model's turn |
 | **Your sign-in stays with Google's CLI** | The extension never reads, stores or sends your Google OAuth credentials |
+| **Fast startup, shared discovery.** Heavy modules load only when you use Antigravity, and concurrent sessions share one handshake | Extension import in Gentle Shell dropped from 273 ms to 53-88 ms (`PI_TIMING=1`); 8 concurrent sessions on an empty cache start 1 `agy` process instead of 8 (0 when cached) |
 | **Nothing else to install** | No runtime npm dependencies. CI runs on Windows, macOS and Linux |
 
 Both measurements compare this extension with its own earlier versions, in one run on Windows with `agy 1.6.4`. The
@@ -137,7 +138,7 @@ reports them. For the design behind this, read [how it works](docs/HOW-IT-WORKS.
 
 | Command | What it does |
 |---|---|
-| `/agy-native setup` | Checks `agy`, sign-in, models and quota without a model turn |
+| `/agy-native setup` | Checks the resolved `agy` binary, version, sign-in, models and quota without a model turn |
 | `/agy-native quota [id\|all]` | Shows the 5-hour and weekly limits of one account or all of them |
 | `/agy-native search [on\|off]` | Turns `google_search` on or off, or shows its state |
 | `/agy-native images [on\|off]` | Turns `generate_image` on or off, or shows its state |
@@ -193,7 +194,8 @@ lists what was tested on each version and what is still pending.
 - **Do I need a Gemini API key?** No. You can set one for an account if you prefer to be billed by API.
 - **Can I use several Google accounts?** Yes, each one is its own provider with its own quota. The
   extension never switches accounts for you.
-- **Does Antigravity edit my files?** No. The extension rejects `agy`'s own file and command requests, and Pi
+- **Does Antigravity edit my files?** No. The extension never approves `agy`'s file or command requests (and
+  cancels unmapped native orchestration tools and ignores tool-call examples inside Markdown code fences), so Pi
   runs the tools.
 
 ## Troubleshooting

@@ -1,6 +1,6 @@
 {
   "name": "@roddcode/pi-antigravity-native",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Use your Google Antigravity subscription in Pi and Gentle Shell: Gemini, Claude and Nano Banana through Google's official agy CLI. Your tools, approvals and history stay in Pi.",
   "type": "module",
   "license": "MIT",

@@ -130,6 +130,7 @@ reciben estas dos herramientas.
 | **Tu cuota a la vista.** Gentle Shell la muestra en su propia vista; Pi la muestra en la barra de estado y avisa cuando queda un 20 % y cuando se agota | Leerla no gasta tokens y cada cuenta de Google tiene sus propios números |
 | **Las herramientas lentas pueden terminar.** El turno del modelo cierra antes de que Pi ejecute una herramienta | Una suite de tests larga nunca queda esperando dentro del turno del modelo |
 | **Tu sesión se queda en la CLI de Google** | La extensión nunca lee, guarda ni envía tus credenciales OAuth de Google |
+| **Arranque liviano y descubrimiento compartido.** Los módulos pesados se cargan solo al usar Antigravity, y las sesiones concurrentes comparten un único handshake | La carga en Gentle Shell bajó de 273 ms a 53-88 ms (`PI_TIMING=1`); 8 sesiones concurrentes con caché vacía lanzan 1 proceso `agy` en lugar de 8 (0 con caché fresca) |
 | **Nada más que instalar** | Sin dependencias npm en ejecución. La CI corre en Windows, macOS y Linux |
 
 Las dos mediciones comparan esta extensión con sus propias versiones anteriores, en una ejecución en Windows con
@@ -141,7 +142,7 @@ solos, porque los informa `agy`. Para conocer el diseño, lee [cómo funciona](d
 
 | Comando | Qué hace |
 |---|---|
-| `/agy-native setup` | Revisa `agy`, la sesión, los modelos y la cuota sin gastar un turno |
+| `/agy-native setup` | Revisa el binario `agy` resuelto, la versión, la sesión, los modelos y la cuota sin gastar un turno |
 | `/agy-native quota [id\|all]` | Muestra los límites de 5 horas y semanal de una cuenta o de todas |
 | `/agy-native search [on\|off]` | Activa o desactiva `google_search`, o muestra su estado |
 | `/agy-native images [on\|off]` | Activa o desactiva `generate_image`, o muestra su estado |
@@ -200,8 +201,9 @@ qué falta.
 - **¿Necesito una clave API de Gemini?** No. Puedes configurar una por cuenta si prefieres pagar por API.
 - **¿Puedo usar varias cuentas de Google?** Sí. Cada una es un proveedor propio con su propia cuota. La
   extensión nunca cambia de cuenta por ti.
-- **¿Antigravity modifica mis archivos?** No. La extensión rechaza los pedidos de `agy` para tocar archivos o
-  ejecutar comandos, y Pi ejecuta las herramientas.
+- **¿Antigravity modifica mis archivos?** No. La extensión nunca aprueba pedidos de `agy` para tocar archivos o
+  ejecutar comandos (cancela herramientas nativas de orquestación no mapeadas e ignora ejemplos dentro de bloques
+  de código Markdown), y Pi ejecuta las herramientas.
 
 ## Solución de problemas
 

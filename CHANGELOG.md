@@ -2,6 +2,19 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.7.0] - 2026-12-29
+
+### Added
+- **Lazy startup and cross-process discovery lock:** `src/index.ts` now defers heavy runtime, UI, setup, doctor, search, image, and reference-cost catalog imports until Antigravity is actually used. On Windows 11 with Node `24.22.3` and Gentle Shell `5.6.1`, extension module import dropped from `273 ms` to `53-88 ms` (`PI_TIMING=1`), raw Node ESM import dropped from `3,668 ms` to `285 ms`, and 8 concurrent sessions discovering against an empty cache now spawn 1 `agy acp` process instead of 8 (and 0 processes on a fresh persisted last-good discovery cache).
+- **Multi-OS `/agy-native setup` binary and version diagnostics:** `src/acp/command.ts` checks standard Windows, macOS (Homebrew and `/usr/local/bin`), and Linux install locations and verifies actual executable files. `/agy-native setup` and `/agy-native doctor` report the sanitized resolved binary path and source, distinguish incompatible `agy` versions (`FAIL agy version`), and print user-facing `agy update` and OS-specific install instructions.
+
+### Fixed
+- **Markdown code-fence safety and native orchestration boundaries:** `ToolCallStreamParser` no longer parses `<pi_tool_call>` examples inside outer Markdown fenced code blocks (` ``` ` / `~~~`), while preserving real calls after closed fences and inner fenced JSON. In normal sessions, unmapped permission-free `agy` orchestration tools (`define_subagent`, `manage_subagents`, `swarm`, `run_workflow`, `send_message`, `manage_task`, `schedule`) are cancelled immediately and poison session reuse.
+- **Cancel-window permission race and replay tail packing:** `AcpProcess` withholds `session/request_permission` replies (`NO_REPLY`) only while `session/cancel` is already in flight for that session so `agy`'s cancel abandons the pending request cleanly, while keeping reject-only responses on every active turn. Multi-part cold replay now packs trailing history blocks into the final live turn whenever they fit within 128 KiB, saving one model round-trip.
+
+### Notes
+- ACP `elicitation` was evaluated and deferred to preserve the `nothing parked` invariant; Pi and Gentle Shell already provide non-parked interactive question tools.
+
 ## [0.6.2] - 2026-12-29
 
 ### Fixed
