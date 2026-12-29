@@ -69,6 +69,43 @@ function isDeadAssistant(message: Message): boolean {
 	);
 }
 
+/** Drop failed assistant turns (error/aborted) that emitted tool calls and whose calls all have stale toolResults,
+ *  together with those results. A failed turn with an unanswered call stays so closeOpenCalls still closes it, and
+ *  partial prose from an aborted assistant without tool calls stays. Results belonging to live earlier calls or
+ *  standalone results are never dropped. */
+function dropFailedToolTurns(messages: readonly Message[]): Message[] {
+	const lastResultIndex = new Map<string, number>();
+	for (const [index, message] of messages.entries()) {
+		if (message.role === "toolResult") lastResultIndex.set(message.toolCallId, index);
+	}
+	const droppedAssistants = new Set<number>();
+	const droppedCallIds = new Set<string>();
+	for (const [index, message] of messages.entries()) {
+		if (isDeadAssistant(message)) {
+			droppedAssistants.add(index);
+			continue;
+		}
+		if (message.role !== "assistant" || (message.stopReason !== "error" && message.stopReason !== "aborted")) continue;
+		const calls = message.content.filter((block) => block.type === "toolCall");
+		if (calls.length === 0) continue;
+		if (!calls.every((call) => (lastResultIndex.get(call.id) ?? -1) > index)) continue;
+		droppedAssistants.add(index);
+		for (const call of calls) droppedCallIds.add(call.id);
+	}
+	if (droppedAssistants.size === 0) return messages.filter((message) => !isDeadAssistant(message));
+	const liveCallIds = new Set<string>();
+	for (const [index, message] of messages.entries()) {
+		if (droppedAssistants.has(index) || message.role !== "assistant") continue;
+		for (const block of message.content) if (block.type === "toolCall") liveCallIds.add(block.id);
+	}
+	const staleCallIds = new Set([...droppedCallIds].filter((id) => !liveCallIds.has(id)));
+	return messages.filter((message, index) => {
+		if (droppedAssistants.has(index)) return false;
+		if (message.role === "toolResult" && staleCallIds.has(message.toolCallId)) return false;
+		return true;
+	});
+}
+
 /**
  * Split pi's message list into the prompt/tool state, the replayable history
  * (up to and including the last usable assistant message) and the trailing
@@ -94,9 +131,9 @@ export function splitContext(messages: readonly Message[]): SplitContext {
 		parameters: tool.parameters,
 	}));
 
-	// An assistant turn that failed before producing content carries nothing to
-	// replay: it must not move the split point and must not reach either half.
-	const usable = messages.slice(leadingEnd).filter((message) => !isDeadAssistant(message));
+	// A failed assistant turn carries nothing usable to replay: dead turns and failed tool-call
+	// turns with their stale results must not move the split point or reach either half.
+	const usable = dropFailedToolTurns(messages.slice(leadingEnd));
 	let splitAt = -1;
 	for (let index = usable.length - 1; index >= 0; index -= 1) {
 		if (usable[index]?.role === "assistant") {
@@ -181,7 +218,8 @@ function renderAssistant(message: AssistantMessage, marker: ImageMarker): string
 function renderToolResult(message: ToolResultMessage, marker: ImageMarker): string {
 	const status = message.isError ? "error" : "ok";
 	const open = `<pi_tool_result name="${attr(message.toolName)}" id="${attr(message.toolCallId)}" status="${status}">`;
-	const body = renderTextResult(message.content, marker);
+	// Error tool results never attach binary images (they flatten to [image omitted]).
+	const body = renderTextResult(message.content, message.isError ? omittedImage : marker);
 	const fence = fenceFor(body);
 	return `${open}\n${fence}\n${body}\n${fence}\n</pi_tool_result>`;
 }

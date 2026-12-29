@@ -85,3 +85,81 @@ test("open tool calls: a call without a result is closed as not run, in history 
 	const complete = splitContext([user("one"), assistant(["a"]), result("a")]);
 	assert.deepEqual(closeOpenCalls(complete.history, complete.latest), { history: complete.history, latest: complete.latest });
 });
+
+test("failed assistant turns with tool calls drop stale results while keeping live results, standalone results and partial prose", () => {
+	const user = (content: string, timestamp = 1) => ({ role: "user", content, timestamp }) as never;
+	const assistant = (content: unknown[], stopReason: string, timestamp = 2) =>
+		({
+			role: "assistant",
+			content,
+			stopReason,
+			api: "agy-acp",
+			provider: "agy",
+			model: "gemini-4-neon",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			timestamp,
+		}) as never;
+	const call = (id: string, name = "read") => ({ type: "toolCall", id, name, arguments: { path: `${id}.md` } });
+	const result = (id: string, text: string, isError = false) =>
+		({ role: "toolResult", toolCallId: id, toolName: "read", content: [{ type: "text", text }], isError, timestamp: 3 }) as never;
+
+	const messages = [
+		user("opening"),
+		assistant([call("live")], "toolUse", 2),
+		result("live", "live earlier result payload"),
+		assistant([{ type: "text", text: "FAILED_ERROR_PROSE" }, call("stale-error")], "error", 4),
+		result("stale-error", "stale error result payload"),
+		assistant([{ type: "text", text: "FAILED_ABORTED_PROSE" }, call("stale-aborted")], "aborted", 5),
+		result("stale-aborted", "stale aborted result payload"),
+		result("standalone", "standalone result payload"),
+		assistant([{ type: "text", text: "partial prose from aborted assistant" }], "aborted", 6),
+		user("latest request", 7),
+	];
+	const split = splitContext(messages);
+	const closed = closeOpenCalls(split.history, split.latest);
+	const history = serializeHistory(closed.history);
+	const latest = serializeLatest(closed.latest).text;
+	const all = `${history}\n${latest}`;
+
+	assert.equal(all.includes("FAILED_ERROR_PROSE"), false, "failed assistant prose with tool calls is dropped");
+	assert.equal(all.includes("FAILED_ABORTED_PROSE"), false, "failed aborted assistant prose with tool calls is dropped");
+	assert.equal(all.includes("stale error result payload"), false, "the stale toolResult of the failed turn is dropped");
+	assert.equal(all.includes("stale aborted result payload"), false, "the stale toolResult of the aborted turn is dropped");
+	assert.ok(all.includes("live earlier result payload"), "a result belonging to a live earlier call stays");
+	assert.ok(all.includes("standalone result payload"), "a standalone toolResult stays");
+	assert.ok(all.includes("partial prose from aborted assistant"), "partial prose from an aborted assistant without tool calls stays");
+	assert.ok(all.includes("latest request"));
+
+	// closeOpenCalls still closes unanswered calls from a failed assistant turn.
+	const open = splitContext([user("before"), assistant([call("open")], "aborted"), user("after")]);
+	const closedOpen = closeOpenCalls(open.history, open.latest);
+	assert.match(serializeLatest(closedOpen.latest).text, /id="open"[^>]*status="error"/);
+});
+
+test("error tool results flatten images to [image omitted] and never attach image blocks", () => {
+	const errorOnly = {
+		role: "toolResult",
+		toolCallId: "err",
+		toolName: "read",
+		content: [{ type: "text", text: "failed" }, IMAGE],
+		isError: true,
+		timestamp: 1,
+	} as never;
+	const only = serializeLatest([errorOnly]);
+	assert.match(only.text, /\[image omitted\]/);
+	assert.equal(only.text.includes("[image 1]"), false);
+	assert.deepEqual(only.images, []);
+
+	const okResult = {
+		role: "toolResult",
+		toolCallId: "ok",
+		toolName: "read",
+		content: [IMAGE],
+		isError: false,
+		timestamp: 2,
+	} as never;
+	const mixed = serializeLatest([errorOnly, okResult]);
+	assert.match(mixed.text, /\[image omitted\]/);
+	assert.match(mixed.text, /\[image 1\]/);
+	assert.deepEqual(mixed.images, [IMAGE], "only the non-error result attaches its image");
+});

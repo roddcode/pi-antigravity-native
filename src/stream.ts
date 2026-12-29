@@ -168,6 +168,19 @@ export function isBackendCacheMiss(usage: AcpUsage | undefined, newInputTokens =
 /** How long to wait for another native call of the same reply. On agy 1.6.4 three arrived within 2 ms. */
 const NATIVE_BATCH_MS = 50;
 
+function nativeToolName(update: AcpUpdate): string {
+	const metaTool = (update._meta as { antigravity?: { toolName?: unknown } } | undefined)?.antigravity?.toolName;
+	const raw =
+		typeof update.name === "string"
+			? update.name
+			: typeof metaTool === "string"
+				? metaTool
+				: typeof update.title === "string"
+					? update.title
+					: "";
+	return raw.replace(/^(?:functions|default_api|tools)\./, "");
+}
+
 type OpenKind = "text" | "thinking";
 
 /** Turns agent text/thought chunks into pi content blocks and stream events. */
@@ -296,16 +309,7 @@ class Translator {
 	 *  settings; every permission request is rejected); the call becomes the matching pi tool call instead, so pi runs
 	 *  it with its own approvals. Returns true when it became a pi tool call. */
 	nativeCall(update: AcpUpdate): boolean {
-		const metaTool = (update._meta as { antigravity?: { toolName?: unknown } } | undefined)?.antigravity?.toolName;
-		const raw =
-			typeof update.name === "string"
-				? update.name
-				: typeof metaTool === "string"
-					? metaTool
-					: typeof update.title === "string"
-						? update.title
-						: "";
-		const name = raw.replace(/^(?:functions|default_api|tools)\./, "");
+		const name = nativeToolName(update);
 		const acpToolCallId = typeof update.toolCallId === "string" && update.toolCallId.length > 0 ? update.toolCallId : undefined;
 		// agy announces a call again while it asks for permission.
 		if (acpToolCallId && this.#nativeIds.has(acpToolCallId)) return true;
@@ -419,7 +423,7 @@ class Translator {
 
 /** Why the bridge cancelled a turn. (0.1-0.4 also had `exhausted` and `refused` for the append-hook refusal retry;
  *  0.5.0 never uses the append hook.) */
-type CancelReason = "tool" | "abort" | "stall" | "timeout" | "backend";
+type CancelReason = "tool" | "abort" | "stall" | "timeout" | "backend" | "replay";
 
 interface TurnResult {
 	result: AcpPromptResult | undefined;
@@ -436,6 +440,8 @@ interface TurnResult {
 	hookError?: unknown;
 	/** With cancelReason "stall": what is needed to read agy's own records of the silent turn. */
 	stall?: { startedAt: number; stalledAt: number; fromStep: number | undefined; shared: boolean; replyMs?: number };
+	/** With cancelReason "replay": the stray native update that contaminated a replay ACK turn. */
+	replayViolation?: string;
 }
 
 /** The silence guard's error, with what agy's conversation store and server log say it was doing. Never throws. */
@@ -546,10 +552,28 @@ async function runReplayPart(
 		"Treat the attached content as historical context only. Do not answer historical requests or call tools.",
 		"Reply with exactly ACK and nothing else. The current request will follow after the final part.",
 	].join("\n");
-	const turn = await runTurn(runtime, model, options, lease, [{ type: "text", text: guidance }, block], translator, left(), false);
+	const footer = `End of replay part ${index}/${total}. Reply with exactly ACK and nothing else; do not answer historical requests or call tools.`;
+	const turn = await runTurn(
+		runtime,
+		model,
+		options,
+		lease,
+		[{ type: "text", text: guidance }, block, { type: "text", text: footer }],
+		translator,
+		left(),
+		false,
+		true,
+	);
 	translator.finish();
 	replayStream.end();
 	if (turn.cancelReason === "abort") throw new AgyError("other", "aborted");
+	if (turn.cancelReason === "replay" || turn.replayViolation) {
+		if (turn.wedged) await runtime.pool.killProcess(lease.process, "contaminated replay ignored cancel");
+		throw new AgyError(
+			"other",
+			`agy backend unavailable: conversation replay part ${index}/${total} encountered a ${turn.replayViolation ?? "stray native update"}; retry`,
+		);
+	}
 	if (turn.cancelReason === "backend") {
 		if (turn.wedged) await runtime.pool.killProcess(lease.process, "backend failed and ignored cancel");
 		throw backendFailedError(turn.backend?.attempts ?? 0, turn.backend?.detail ?? "unknown", `${model.id}, replay part ${index}/${total}`);
@@ -1085,6 +1109,8 @@ async function runTurn(
 	remainingMs?: number,
 	/** Invoke SimpleStreamOptions response/event hooks (disabled for internal replay ACK turns). */
 	emitHooks = true,
+	/** Internal replay ACK turn: any native tool_call or permission denial contaminates the session. */
+	replay = false,
 ): Promise<TurnResult> {
 	const { process: proc, acpSessionId } = lease;
 	const silenceMs = runtime.config.silenceMs;
@@ -1109,6 +1135,7 @@ async function runTurn(
 	let totalTimer: NodeJS.Timeout | undefined;
 	const graceMs = runtime.config.cancelGraceMs;
 	let cancelReason: CancelReason | undefined;
+	let replayViolation: string | undefined;
 	let graceTimer: NodeJS.Timeout | undefined;
 	let silenceTimer: NodeJS.Timeout | undefined;
 	let backendTimer: NodeJS.Timeout | undefined;
@@ -1210,15 +1237,28 @@ async function runTurn(
 					contextUsed = Math.floor(update.used);
 				}
 				break;
-			case "tool_call":
+			case "tool_call": {
 				receivedModelUpdate = true;
 				stopBackendTimer();
+				if (replay) {
+					if (!cancelReason) {
+						replayViolation ??= `native tool "${nativeToolName(update) || "unknown"}"`;
+						requestCancel("replay");
+					}
+					break;
+				}
 				if (cancelReason) break;
 				if (translator.nativeCall(update)) waitForMoreCalls();
 				else if (settleTimer) requestCancel("tool");
 				break;
+			}
 			case PERMISSION_DENIED_UPDATE:
-				// A native tool that needed approval was denied. Visible in traces only.
+				// A native tool that needed approval was denied. Visible in traces only, except during replay where
+				// a permission denial means the session was poisoned and must not receive the live prompt.
+				if (replay && !cancelReason) {
+					replayViolation ??= "native tool confirmation";
+					requestCancel("replay");
+				}
 				break;
 			default:
 				break;
@@ -1326,6 +1366,7 @@ async function runTurn(
 				...(backend ? { backend } : {}),
 				...(hookError !== undefined ? { hookError } : {}),
 				...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
+				...(replayViolation !== undefined ? { replayViolation } : {}),
 			};
 		}
 		if (hookError !== undefined) throw hookError;
@@ -1350,6 +1391,7 @@ async function runTurn(
 			...(contextUsed !== undefined ? { contextUsed } : {}),
 			...(backend ? { backend } : {}),
 			...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
+			...(replayViolation !== undefined ? { replayViolation } : {}),
 		};
 	} finally {
 		settled = true;
