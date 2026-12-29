@@ -2,6 +2,17 @@
 
 User-facing changes to `@roddcode/pi-antigravity-native`.
 
+## [0.6.2] - 2026-12-29
+
+### Fixed
+- **Inbound JSON-RPC validation and stdout guard:** a valid JSON line that is not a JSON-RPC object (such as `null`, primitives, arrays, or a non-string `method`) no longer throws `TypeError` in `src/acp/jsonrpc.ts`; it increments `parseErrors`, calls `onParseError`, and keeps the session alive. Malformed response `error` payloads are normalized safely, and `src/acp/connection.ts` guards `feed()` inside the stdout listener.
+- **Per-frame 32 MiB UTF-8 byte cap:** inbound framing in `src/acp/jsonrpc.ts` now enforces `MAX_FRAME_BYTES` in UTF-8 bytes (matching outbound `outboundFrameError`, including split surrogate pairs across chunks) and checks each newline-delimited frame independently instead of summing multiple valid frames delivered in one `feed()` chunk.
+- **Failed tool-call turns and error images in transcript replay:** `src/transcript.ts` drops failed (`error` or `aborted`) assistant turns that emitted tool calls together with their stale tool results (preserving partial prose from aborted turns without tool calls and `closeOpenCalls` behavior) and flattens images inside `isError: true` tool results to `[image omitted]`.
+- **Multi-part replay hardening:** each sequential `runReplayPart` turn in `src/stream.ts` now appends an explicit closing ACK/no-tools footer after the attached history block, cancels immediately on any stray native `tool_call` or `PERMISSION_DENIED_UPDATE`, and fails closed with a retryable error before the live user prompt is sent.
+
+### Tests
+- Added adversarial JSON-RPC framing and validation tests in `tests/frame-guard.test.ts` and deterministic competitor regression tests in `tests/competitor-regressions.test.ts` covering `Rahul #197`, `Ackneal #55`, `Ackneal #57`, `Zac #183`, and `Zac #179`.
+
 ## [0.6.1] - 2026-12-27
 
 ### Fixed
