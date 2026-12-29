@@ -377,6 +377,23 @@ rl.on("line", (line) => {
 			if (params.configId === "model" && typeof params.value === "string") state.model = params.value;
 			if (params.configId === "thought_level" && typeof params.value === "string") state.thought = params.value;
 		}
+		if (params?.configId === "trigger_late_permission" && typeof params.sessionId === "string") {
+			void requestClient("session/request_permission", {
+				sessionId: params.sessionId,
+				toolCall: { toolCallId: "call_late_permission", name: "read_file", title: "late permission" },
+				options: [
+					{ optionId: "allow_late", name: "Allow", kind: "allow_once" },
+					{ optionId: "deny_late", name: "Deny", kind: "reject_once" },
+				],
+			}).then((reply) => {
+				logEvent({
+					event: "permission_reply",
+					phase: "after_cancel_settled",
+					result: reply.result ?? null,
+					error: reply.error ?? null,
+				});
+			});
+		}
 		send({ jsonrpc: "2.0", id, result: state ? { configOptions: configOptions(state) } : {} });
 		return;
 	}
@@ -576,25 +593,6 @@ rl.on("line", (line) => {
 				activeCancels.delete(sid);
 				logEvent({ event: "permission_cancel_settled", sessionId: sid });
 				send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
-				// A permission request arriving after the cancelled prompt already settled belongs to a new turn and
-				// must get the normal reject response, not be withheld.
-				setTimeout(() => {
-					void requestClient("session/request_permission", {
-						sessionId: sid,
-						toolCall: { toolCallId: "call_late_permission", name: "read_file", title: "late permission" },
-						options: [
-							{ optionId: "allow_late", name: "Allow", kind: "allow_once" },
-							{ optionId: "deny_late", name: "Deny", kind: "reject_once" },
-						],
-					}).then((reply) => {
-						logEvent({
-							event: "permission_reply",
-							phase: "after_cancel_settled",
-							result: reply.result ?? null,
-							error: reply.error ?? null,
-						});
-					});
-				}, 50);
 			});
 			return;
 		}

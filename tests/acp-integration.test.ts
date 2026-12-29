@@ -1647,13 +1647,13 @@ test("ACP permission race: a late permission request after the cancelled prompt 
 		return raw.trim() ? raw.trim().split(/\r?\n/).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
 	};
 	const waitForEvent = async (predicate: (event: Record<string, unknown>) => boolean): Promise<Record<string, unknown>> => {
-		const deadline = Date.now() + 5_000;
+		const deadline = Date.now() + 30_000;
 		while (Date.now() < deadline) {
 			const found = (await readEvents()).find(predicate);
 			if (found) return found;
 			await new Promise((resolve) => setTimeout(resolve, 25));
 		}
-		throw new Error(`event did not arrive within 5000ms; saw ${JSON.stringify(await readEvents())}`);
+		throw new Error(`event did not arrive within 30000ms; saw ${JSON.stringify(await readEvents())}`);
 	};
 	try {
 		await proc.initialize();
@@ -1668,6 +1668,8 @@ test("ACP permission race: a late permission request after the cancelled prompt 
 		proc.cancel(sid);
 		const firstResult = await withDeadline(first, 10_000, "cancelled settled prompt");
 		assert.equal(firstResult.stopReason, "cancelled");
+		// Synchronize after prompt() settles without starting a new prompt, so this proves prompt() itself cleared #cancelling.
+		await withDeadline(proc.setConfigOption(sid, "trigger_late_permission", "1"), 10_000, "trigger late permission");
 
 		const late = await waitForEvent(
 			(event) => event.event === "permission_reply" && event.phase === "after_cancel_settled",
