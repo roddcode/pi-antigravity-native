@@ -87,11 +87,12 @@ function truncateErrorText(text: string): string {
 }
 
 function normalizeJsonRpcError(raw: unknown): JsonRpcErrorShape {
+	if (isValidErrorShape(raw)) return raw;
 	if (isPlainObject(raw)) {
 		const code = typeof raw.code === "number" && Number.isFinite(raw.code) ? raw.code : -32603;
 		const message =
 			typeof raw.message === "string"
-				? raw.message
+				? truncateErrorText(raw.message)
 				: raw.message === undefined
 					? "malformed JSON-RPC error"
 					: truncateErrorText(String(raw.message));
@@ -100,7 +101,7 @@ function normalizeJsonRpcError(raw: unknown): JsonRpcErrorShape {
 		return normalized;
 	}
 	if (typeof raw === "string") return { code: -32603, message: truncateErrorText(raw) };
-	return { code: -32603, message: `malformed JSON-RPC error: ${truncateErrorText(JSON.stringify(raw) ?? String(raw))}` };
+	return { code: -32603, message: truncateErrorText(`malformed JSON-RPC error: ${JSON.stringify(raw) ?? String(raw)}`) };
 }
 
 export class JsonRpcSession {

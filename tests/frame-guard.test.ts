@@ -407,10 +407,37 @@ test("inbound validation: oversized malformed error payload is truncated in the 
 	await assert.rejects(pending, (err: unknown) => {
 		assert.ok(err instanceof JsonRpcResponseError);
 		assert.equal(err.code, -32603);
-		assert.ok(err.message.length <= 600, `expected bounded error message, got ${err.message.length} chars`);
+		assert.ok(err.message.length <= 515, `expected bounded error message, got ${err.message.length} chars`);
 		assert.match(err.message, /\.\.\.$/);
 		return true;
 	});
+});
+
+test("inbound validation: malformed object error messages are bounded while well-formed messages are preserved", async () => {
+	const run = async (errorValue: unknown) => {
+		const written: string[] = [];
+		const rpc = new JsonRpcSession({ send: (frame) => written.push(frame) });
+		const pending = rpc.request("session/prompt", {}, 5_000);
+		const id = (JSON.parse(written[0]!) as { id: number }).id;
+		rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id, error: errorValue })}\n`);
+		const err = await pending.then(() => undefined, (e: unknown) => e);
+		return { rpc, err };
+	};
+	const malformedObject = await run({ message: "m".repeat(10_000) });
+	assert.equal(malformedObject.rpc.parseErrors, 1);
+	assert.ok(malformedObject.err instanceof JsonRpcResponseError);
+	assert.ok(malformedObject.err.message.length <= 515, `bounded malformed object message, got ${malformedObject.err.message.length}`);
+	assert.match(malformedObject.err.message, /\.\.\.$/);
+
+	const malformedArray = await run(["x".repeat(10_000)]);
+	assert.ok(malformedArray.err instanceof JsonRpcResponseError);
+	assert.ok(malformedArray.err.message.length <= 515, `bounded malformed array message, got ${malformedArray.err.message.length}`);
+
+	const wellFormed = await run({ code: -32000, message: "keep me", data: { loc: 1 } });
+	assert.equal(wellFormed.rpc.parseErrors, 0);
+	assert.ok(wellFormed.err instanceof JsonRpcResponseError);
+	assert.equal(wellFormed.err.message, "keep me");
+	assert.deepEqual(wellFormed.err.data, { loc: 1 });
 });
 
 test("inbound framing: a throwing notification handler does not drop later frames in the same chunk", async () => {
