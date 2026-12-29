@@ -232,6 +232,7 @@ authorized to use.
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every environment variable and its default
 - [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md): ACP integration, quota, data plane and caching pointers
+- [Cancelling early cost me the whole prompt cache](https://www.roddcode.com/en/writing/gemini-prompt-cache-cancelled-turn): why the first Gemini turn is allowed to finish, with the measurements
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): verified environments, evidence level and pending checks
 - [ARCHITECTURE.md](ARCHITECTURE.md): module boundaries, the `nothing parked` lifecycle, invariants and known gaps
 - [SECURITY.md](SECURITY.md): threat model, credential isolation and permission boundaries

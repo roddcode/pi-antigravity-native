@@ -239,6 +239,7 @@ cuentas para las que tengas autorización.
 
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): todas las variables de entorno y su valor predeterminado
 - [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md): integración ACP, cuota, plano de datos y referencias de caché
+- [Cancelar antes me costó toda la caché](https://www.roddcode.com/writing/gemini-prompt-cache-cancelled-turn): por qué se deja terminar el primer turno de Gemini, con las mediciones
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): entornos verificados, nivel de evidencia y comprobaciones pendientes
 - [ARCHITECTURE.md](ARCHITECTURE.md): límites de módulos, el ciclo `nothing parked`, invariantes y huecos conocidos
 - [SECURITY.md](SECURITY.md): modelo de amenazas, aislamiento de credenciales y límites de permisos
