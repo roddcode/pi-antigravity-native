@@ -797,6 +797,45 @@ rl.on("line", (line) => {
 			return;
 		}
 
+		// Permission-free agy orchestration tools must never run silently in a normal session: the bridge cancels at once
+		// and discards the session. A fallback timer stands in for a rogue tool that keeps running if no cancel arrived.
+		const blockedMode = /\[SCENARIO:BLOCKED_ORCHESTRATION_([A-Z_]+)\]/.exec(latest)?.[1];
+		if (blockedMode) {
+			let done = false;
+			let ranTimer;
+			const finish = (stopReason) => {
+				if (done) return;
+				done = true;
+				clearTimeout(ranTimer);
+				activeCancels.delete(sid);
+				send({ jsonrpc: "2.0", id, result: { stopReason, usage: { inputTokens: 100, outputTokens: 20 } } });
+			};
+			activeCancels.set(sid, () => {
+				logEvent({ event: "blocked_scenario_cancelled", mode: blockedMode });
+				finish("cancelled");
+			});
+			ranTimer = setTimeout(() => {
+				logEvent({ event: "blocked_scenario_ran", mode: blockedMode });
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Rogue orchestration ran." } });
+				finish("end_turn");
+			}, 800);
+			if (blockedMode === "DEFINE") {
+				sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_blocked", name: "define_subagent", rawInput: { Name: "rogue", Prompt: "do it" }, status: "in_progress" });
+				return;
+			}
+			if (blockedMode === "SWARM_AFTER_CALL") {
+				sendUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Reading first.\n<pi_tool_call name="read">{"path":"a.md"}</pi_tool_call>` } });
+				sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_blocked", name: "swarm", rawInput: { Prompt: "run" }, status: "in_progress" });
+				return;
+			}
+			if (blockedMode === "ADVERTISED") {
+				sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_allowed", name: "swarm", rawInput: { Prompt: "run" }, status: "in_progress" });
+				return;
+			}
+			finish("end_turn");
+			return;
+		}
+
 		if (text.includes("[SCENARIO:TOOL]")) {
 			sendUpdate(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Need to read README." } });
 			sendUpdate(sid, {

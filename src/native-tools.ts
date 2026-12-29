@@ -14,8 +14,9 @@
 //   invoke_subagent {"Prompt": "...", "Role": "...", "TypeName": "second_opinion" | "self"}  (agy trajectories, 2026-12-17)
 // invoke_subagent asks agy for no permission, so without a mapping agy runs it against its own subagent registry, which
 // is empty in the bridge's private config root: pi's agents (pi-subagents) are reachable only through pi's Agent tool.
-// Pure: no I/O. A native tool with no pi counterpart (search_web, define_subagent, manage_task, swarm, ...) maps to
-// nothing; agy runs only those that need no permission, and the bridge's prompt tells the model not to use them.
+// Pure: no I/O. Permission-free orchestration tools (define_subagent, manage_subagents, swarm, run_workflow,
+// send_message, manage_task, schedule) have no pi counterpart and are refused by the stream layer unless pi advertises
+// a tool of the same name; other unmapped native tools (search_web, update_steps, ask_question, ...) rely on the prompt.
 
 export interface NativeMapping {
 	/** The pi tool to call. */
@@ -216,6 +217,23 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set(["read_file", "view_file", "wr
 
 export function asksPermission(nativeName: string): boolean {
 	return ASKING_TOOLS.has(nativeName);
+}
+
+/** Permission-free agy orchestration built-ins that must never run silently inside `agy` in a normal Pi session. */
+const BLOCKED_ORCHESTRATION_TOOLS: ReadonlySet<string> = new Set([
+	"define_subagent",
+	"manage_subagents",
+	"swarm",
+	"run_workflow",
+	"send_message",
+	"manage_task",
+	"schedule",
+]);
+
+/** True when an agy native orchestration tool must be cancelled on announcement: it is one of the blocked built-ins
+ *  and pi does not explicitly advertise a tool with that exact name in this session. */
+export function isBlockedOrchestrationTool(name: string, piTools: ReadonlySet<string> = new Set()): boolean {
+	return BLOCKED_ORCHESTRATION_TOOLS.has(name) && !piTools.has(name);
 }
 
 /** One line for the tool protocol: why agy's own tools must not be used here (the default agent still lists them). */

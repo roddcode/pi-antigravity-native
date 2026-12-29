@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { mapNativeCall } from "../src/native-tools.ts";
+import { isBlockedOrchestrationTool, mapNativeCall } from "../src/native-tools.ts";
 
 const PI_TOOLS = new Set(["read", "write", "edit", "bash", "ls", "grep", "find"]);
 
@@ -84,6 +84,18 @@ test("mapNativeCall: maps multi-hunk Edits and refuses lossy write/edit variants
 	assert.equal(mapNativeCall("write_file", { Path: "a.txt", Content: "more", Append: true }, PI_TOOLS), undefined);
 	assert.equal(mapNativeCall("write_file", { Path: "a.txt", Content: "more", Append: "false" }, PI_TOOLS)?.name, "write");
 	assert.equal(mapNativeCall("edit_file", { Path: "a.ts", Target: "x", Replacement: "y", AllowMultiple: true }, PI_TOOLS), undefined);
+});
+
+test("isBlockedOrchestrationTool: blocks permission-free agy orchestration tools unless Pi advertises the name", () => {
+	const blocked = ["define_subagent", "manage_subagents", "swarm", "run_workflow", "send_message", "manage_task", "schedule"];
+	for (const name of blocked) {
+		assert.equal(isBlockedOrchestrationTool(name), true, `${name} without Pi tools`);
+		assert.equal(isBlockedOrchestrationTool(name, PI_TOOLS), true, `${name} not advertised by Pi`);
+		assert.equal(isBlockedOrchestrationTool(name, new Set([...PI_TOOLS, name])), false, `${name} advertised by Pi`);
+	}
+	for (const name of ["read_file", "invoke_subagent", "read", "edit", "search_web", "update_steps"]) {
+		assert.equal(isBlockedOrchestrationTool(name, PI_TOOLS), false, name);
+	}
 });
 
 test("mapNativeCall: read_file honours Limit and end-only EndLine", () => {

@@ -255,6 +255,50 @@ function findMarkerStart(buffer: string, marker: string): MarkerStart | null {
 	return null;
 }
 
+type FenceChar = "`" | "~";
+
+type FenceOpener =
+	| { kind: "none" }
+	| { kind: "wait" }
+	| { kind: "open"; char: FenceChar; length: number; end: number };
+
+/** Classify a line start outside a tool-call block: 0-3 spaces followed by 3+ identical backticks or tildes open an outer fence. */
+function classifyFenceOpener(buffer: string): FenceOpener {
+	let index = 0;
+	while (index < buffer.length && index < 3 && buffer.charAt(index) === " ") index += 1;
+	if (index === buffer.length) return { kind: "wait" };
+	if (index === 3 && buffer.charAt(3) === " ") return { kind: "none" };
+	const char = buffer.charAt(index);
+	if (char !== "`" && char !== "~") return { kind: "none" };
+	let end = index + 1;
+	while (end < buffer.length && buffer.charAt(end) === char) end += 1;
+	if (end === buffer.length) return { kind: "wait" };
+	const length = end - index;
+	if (length < 3) return { kind: "none" };
+	return { kind: "open", char, length, end };
+}
+
+type FenceCloser = { kind: "none" } | { kind: "wait" } | { kind: "close"; end: number };
+
+/** Classify a line start inside an outer fence: 0-3 spaces, >= the opening run of the same fence char, optional trailing whitespace to `\n` or EOF. */
+function classifyFenceCloser(buffer: string, fence: { char: FenceChar; length: number }): FenceCloser {
+	let index = 0;
+	while (index < buffer.length && index < 3 && buffer.charAt(index) === " ") index += 1;
+	if (index === buffer.length) return { kind: "wait" };
+	if (index === 3 && buffer.charAt(3) === " ") return { kind: "none" };
+	if (buffer.charAt(index) !== fence.char) return { kind: "none" };
+	let end = index;
+	while (end < buffer.length && buffer.charAt(end) === fence.char) end += 1;
+	if (end === buffer.length) return { kind: "wait" };
+	if (end - index < fence.length) return { kind: "none" };
+	for (let cursor = end; cursor < buffer.length; cursor += 1) {
+		const char = buffer.charAt(cursor);
+		if (char === "\n") return { kind: "close", end: cursor + 1 };
+		if (char !== " " && char !== "\t" && char !== "\r" && char !== "\f" && char !== "\v") return { kind: "none" };
+	}
+	return { kind: "wait" };
+}
+
 // An unquoted value must look like an identifier and end at whitespace, `/` or the end of the tag. Anything looser reads
 // `name=\"X\"` (a JSON-escaped example of the tag inside a reply) as a call named `\`, which discards the rest of the reply.
 const ATTRIBUTE = /([A-Za-z_][A-Za-z0-9_:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z_][A-Za-z0-9_.:-]*)(?=[\s/]|$))/g;
@@ -316,6 +360,9 @@ export class ToolCallStreamParser {
 	readonly #makeId: () => string;
 	#buffer = "";
 	#block: BlockState | null = null;
+	#fence: { char: FenceChar; length: number } | null = null;
+	/** True when the next unconsumed character starts a line (stream start counts). */
+	#atLineStart = true;
 	#ended = false;
 	#sawToolCall = false;
 
@@ -404,7 +451,33 @@ export class ToolCallStreamParser {
 				if (!this.#scanBlock(events)) return;
 				continue;
 			}
+			if (this.#fence) {
+				if (!this.#scanFenceText(events)) return;
+				continue;
+			}
+			if (this.#atLineStart) {
+				const opener = classifyFenceOpener(this.#buffer);
+				if (opener.kind === "wait") return;
+				if (opener.kind === "open") {
+					this.#emitText(events, this.#buffer.slice(0, opener.end));
+					this.#buffer = this.#buffer.slice(opener.end);
+					this.#fence = { char: opener.char, length: opener.length };
+					this.#atLineStart = false;
+					continue;
+				}
+				// This line cannot open a fence; scan it normally from its start.
+				this.#atLineStart = false;
+				continue;
+			}
 			const candidate = findMarkerStart(this.#buffer, this.#marker);
+			const newline = this.#buffer.indexOf("\n");
+			if (newline >= 0 && (!candidate || newline < candidate.index)) {
+				// Finish the line first: the next line may open an outer fence before any marker on it.
+				this.#emitText(events, this.#buffer.slice(0, newline + 1));
+				this.#buffer = this.#buffer.slice(newline + 1);
+				this.#atLineStart = true;
+				continue;
+			}
 			if (!candidate) {
 				this.#emitText(events, this.#buffer);
 				this.#buffer = "";
@@ -452,6 +525,44 @@ export class ToolCallStreamParser {
 		}
 	}
 
+	/** Emit text while inside an outer Markdown fence until its closing fence line ends with a newline. */
+	#scanFenceText(events: ProtocolEvent[]): boolean {
+		const fence = this.#fence;
+		if (!fence) return true;
+		if (!this.#atLineStart) {
+			const newline = this.#buffer.indexOf("\n");
+			if (newline < 0) {
+				this.#emitText(events, this.#buffer);
+				this.#buffer = "";
+				return false;
+			}
+			this.#emitText(events, this.#buffer.slice(0, newline + 1));
+			this.#buffer = this.#buffer.slice(newline + 1);
+			this.#atLineStart = true;
+			return true;
+		}
+		const closer = classifyFenceCloser(this.#buffer, fence);
+		if (closer.kind === "wait") return false;
+		if (closer.kind === "close") {
+			this.#emitText(events, this.#buffer.slice(0, closer.end));
+			this.#buffer = this.#buffer.slice(closer.end);
+			this.#fence = null;
+			this.#atLineStart = true;
+			return true;
+		}
+		const newline = this.#buffer.indexOf("\n");
+		if (newline < 0) {
+			this.#emitText(events, this.#buffer);
+			this.#buffer = "";
+			this.#atLineStart = false;
+			return false;
+		}
+		this.#emitText(events, this.#buffer.slice(0, newline + 1));
+		this.#buffer = this.#buffer.slice(newline + 1);
+		this.#atLineStart = true;
+		return true;
+	}
+
 	/** Returns true when the block closed and the buffer advanced. */
 	#scanBlock(events: ProtocolEvent[]): boolean {
 		const block = this.#block;
@@ -482,6 +593,8 @@ export class ToolCallStreamParser {
 		const raw = block.openRaw + body + this.#closing;
 		this.#buffer = this.#buffer.slice(closeAt + this.#closing.length);
 		this.#block = null;
+		// The closing tag ends with `>`, so scanning resumes mid-line whatever the body contained.
+		this.#atLineStart = false;
 		const call = parseBlockCall(block.name, body, raw, this.#makeId);
 		if (call) this.#emitCall(events, call);
 		else this.#emitText(events, raw);

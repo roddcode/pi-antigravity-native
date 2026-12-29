@@ -48,7 +48,7 @@ import type { AgyRuntime } from "./runtime.ts";
 import type { Lease, LeaseOutcome, SessionPool, SessionRequest } from "./session-pool.ts";
 import { makeToolCallId, PROTOCOL_REVISION, renderToolProtocol, safeJson, ToolCallStreamParser, type ParsedToolCall, type ProtocolEvent } from "./tool-protocol.ts";
 import { closeOpenCalls, hashChain, hashPrompt, serializeHistory, serializeLatest, splitContext } from "./transcript.ts";
-import { asksPermission, mapNativeCall } from "./native-tools.ts";
+import { asksPermission, isBlockedOrchestrationTool, mapNativeCall } from "./native-tools.ts";
 
 const HISTORY_URI = "pi://conversation.md";
 /** Final user prompt text rides as an embedded resource when it starts with `/`, so agy keeps it in the data plane. */
@@ -430,7 +430,7 @@ class Translator {
 
 /** Why the bridge cancelled a turn. (0.1-0.4 also had `exhausted` and `refused` for the append-hook refusal retry;
  *  0.5.0 never uses the append hook.) */
-type CancelReason = "tool" | "abort" | "stall" | "timeout" | "backend" | "replay";
+type CancelReason = "tool" | "abort" | "stall" | "timeout" | "backend" | "replay" | "blocked";
 
 interface TurnResult {
 	result: AcpPromptResult | undefined;
@@ -449,6 +449,8 @@ interface TurnResult {
 	stall?: { startedAt: number; stalledAt: number; fromStep: number | undefined; shared: boolean; replyMs?: number };
 	/** With cancelReason "replay": the stray native update that contaminated a replay ACK turn. */
 	replayViolation?: string;
+	/** With cancelReason "blocked": the permission-free agy orchestration tool that was refused. */
+	blockedTool?: string;
 }
 
 /** The silence guard's error, with what agy's conversation store and server log say it was doing. Never throws. */
@@ -674,6 +676,8 @@ async function run(
 	/** The caller's `onPayload` hook changed the prompt: agy then holds content pi's transcript does not, so this
 	 *  conversation may neither be reused for that transcript nor be reattached through its resume record. */
 	let diverged = false;
+	/** A blocked agy orchestration tool poisoned this conversation: never reuse or resume-record it. */
+	let blockedSession = false;
 	/** Usage of every ACP call this request made before the final one (replay parts, refused or empty attempts). Filled
 	 *  as each call returns, so a later failure still reports what was already billed. */
 	const replayUsages: Array<AcpUsage | undefined> = [];
@@ -767,6 +771,7 @@ async function run(
 		/** Characters of the prompt the final ACP call sent (the cache-miss check pairs it with that call's usage). */
 		let promptChars = promptLength(prompt);
 		let turn = await runTurn(runtime, model, options, lease, prompt, translator, left());
+		if (turn.blockedTool !== undefined) blockedSession = true;
 
 		// Flush parser-buffered text and truncated tool calls before deciding whether the answer is empty. Resetting first
 		// would silently discard work that the model already emitted.
@@ -936,6 +941,16 @@ async function run(
 		if (turn.wedged && turn.cancelReason === "tool") {
 			runtime.pool.drainProcess(lease.process, "tool call cancelled and agy ignored the cancel");
 		}
+		if (turn.cancelReason === "blocked") {
+			if (turn.wedged) runtime.pool.drainProcess(lease.process, "blocked orchestration tool cancelled and agy ignored the cancel");
+			if (!translator.toolCalled) {
+				output.content = [];
+				throw new AgyError(
+					"other",
+					`agy backend unavailable: agy tried its own orchestration tool "${safeReplayToolLabel(turn.blockedTool ?? "unknown")}", which is blocked in normal Pi sessions; the agy session was cancelled and discarded. Write a Pi tool-call block for a listed Pi tool (for example Agent when the session advertises it) instead of calling agy's built-in orchestration tools; retry.`,
+				);
+			}
+		}
 		const mapped = turn.cancelReason === "tool" ? { stop: "toolUse" as StopReason } : stopFromResult(turn.result?.stopReason, translator.toolCalled);
 		if (mapped.stop === "error") throw new AgyError("other", mapped.error ?? "agy turn failed");
 		if (!translator.producedOutput) {
@@ -951,7 +966,11 @@ async function run(
 		const answered = mapped.stop === "stop" && turn.cancelReason === undefined;
 		const awaitingTool =
 			mapped.stop === "toolUse" && (turn.cancelReason === "tool" || turn.cancelReason === undefined) && turn.result !== undefined;
-		if (diverged) {
+		if (blockedSession) {
+			// A blocked orchestration tool means agy may have begun something without a permission gate: never reuse this
+			// conversation or let its resume record bring it back.
+			outcome = { reusable: false, dropRecord: true };
+		} else if (diverged) {
 			// agy received a prompt pi's transcript does not contain: closing this conversation and forgetting its record is
 			// what makes the next turn replay the real history instead of continuing from rewritten context.
 			outcome = { reusable: false, dropRecord: true };
@@ -984,7 +1003,7 @@ async function run(
 			if (normalized.kind !== "other") appendAssistantMessageDiagnostic(output, agyErrorDiagnostic(normalized));
 			runtime.noteFailure(error);
 		}
-		await lease?.finish(diverged ? { reusable: false, dropRecord: true } : { reusable: false });
+		await lease?.finish(blockedSession || diverged ? { reusable: false, dropRecord: true } : { reusable: false });
 		stream.push({ type: "error", reason: output.stopReason, error: output });
 		stream.end();
 	}
@@ -1143,6 +1162,7 @@ async function runTurn(
 	const graceMs = runtime.config.cancelGraceMs;
 	let cancelReason: CancelReason | undefined;
 	let replayViolation: string | undefined;
+	let blockedTool: string | undefined;
 	let graceTimer: NodeJS.Timeout | undefined;
 	let silenceTimer: NodeJS.Timeout | undefined;
 	let backendTimer: NodeJS.Timeout | undefined;
@@ -1255,6 +1275,13 @@ async function runTurn(
 					break;
 				}
 				if (cancelReason) break;
+				const name = nativeToolName(update);
+				if (isBlockedOrchestrationTool(name, translator.toolNames)) {
+					translator.nativeCalls.push(name);
+					blockedTool = name;
+					requestCancel("blocked");
+					break;
+				}
 				if (translator.nativeCall(update)) waitForMoreCalls();
 				else if (settleTimer) requestCancel("tool");
 				break;
@@ -1374,6 +1401,7 @@ async function runTurn(
 				...(hookError !== undefined ? { hookError } : {}),
 				...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
 				...(replayViolation !== undefined ? { replayViolation } : {}),
+				...(blockedTool !== undefined ? { blockedTool } : {}),
 			};
 		}
 		if (hookError !== undefined) throw hookError;
@@ -1399,6 +1427,7 @@ async function runTurn(
 			...(backend ? { backend } : {}),
 			...(cancelReason === "stall" ? { stall: stallInfo() } : {}),
 			...(replayViolation !== undefined ? { replayViolation } : {}),
+			...(blockedTool !== undefined ? { blockedTool } : {}),
 		};
 	} finally {
 		settled = true;

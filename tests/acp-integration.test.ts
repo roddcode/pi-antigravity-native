@@ -1550,6 +1550,110 @@ const parallelTurn = async (runtime: AgyRuntime, mode: string) => {
 	return { user, events, message: done.message, calls };
 };
 
+async function eventLogEntries(home: string): Promise<Array<Record<string, unknown>>> {
+	const raw = await readFile(path.join(home, "work", "events.log"), "utf8").catch(() => "");
+	return raw
+		.trim()
+		.split(/\r?\n/)
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+test("ACP blocked orchestration: a permission-free agy tool is cancelled at once, poisons reuse and fails the turn", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const events = await withDeadline(
+				collectEvents(
+					makeStreamAgy(runtime)(
+						MODEL,
+						ctx([{ role: "user", content: "[SCENARIO:BLOCKED_ORCHESTRATION_DEFINE]", timestamp: Date.now() }]),
+						{ sessionId: "sess-blocked-define" },
+					),
+				),
+				10_000,
+				"blocked orchestration turn",
+			);
+			const error = events.find((event) => event.type === "error");
+			assert.ok(error && error.type === "error", "the turn must fail instead of silently succeeding");
+			assert.match(error.error.errorMessage ?? "", /define_subagent/);
+			assert.match(error.error.errorMessage ?? "", /Pi tool-call block|Pi tools|Agent/);
+			assert.equal(events.some((event) => event.type === "done"), false);
+			assert.equal(runtime.pool.status().idle, 0, "the poisoned session is not pooled");
+			assert.equal(runtime.pool.status().busy, 0);
+			const log = await eventLogEntries(home);
+			assert.ok(log.some((entry) => entry.event === "session/cancel"), "session/cancel was sent");
+			assert.ok(log.some((entry) => entry.event === "blocked_scenario_cancelled"), "the blocked turn was cancelled before it ran");
+			assert.equal(log.some((entry) => entry.event === "blocked_scenario_ran"), false, "agy never kept running the blocked tool");
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_EVENT_LOG: "events.log" } } },
+	);
+});
+
+test("ACP blocked orchestration: a valid Pi call in the same reply still reaches Pi, but the session is discarded", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const events = await withDeadline(
+				collectEvents(
+					makeStreamAgy(runtime)(
+						MODEL,
+						ctx([{ role: "user", content: "[SCENARIO:BLOCKED_ORCHESTRATION_SWARM_AFTER_CALL]", timestamp: Date.now() }]),
+						{ sessionId: "sess-blocked-swarm" },
+					),
+				),
+				10_000,
+				"blocked orchestration after a valid call",
+			);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			assert.equal(done.reason, "toolUse");
+			assert.match(visibleText(done.message), /Reading first\./);
+			const calls = done.message.content.filter((block) => block.type === "toolCall");
+			assert.equal(calls.length, 1);
+			assert.equal(calls[0]!.name, "read");
+			assert.deepEqual(calls[0]!.arguments, { path: "a.md" });
+			assert.equal(runtime.pool.status().idle, 0, "the session is never reused after blocked orchestration");
+			assert.equal(runtime.pool.status().busy, 0);
+			const log = await eventLogEntries(home);
+			assert.ok(log.some((entry) => entry.event === "blocked_scenario_cancelled"));
+			assert.equal(log.some((entry) => entry.event === "blocked_scenario_ran"), false);
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_EVENT_LOG: "events.log" } } },
+	);
+});
+
+test("ACP blocked orchestration: a tool explicitly advertised by Pi is not blocked", async () => {
+	await withRuntime(
+		async (runtime, home) => {
+			const tool = (name: string) => ({ name, description: name, parameters: { type: "object", properties: {} } });
+			const system = { role: "system", content: "Work.", toolsAdded: [tool("read"), tool("swarm")], timestamp: 1 } as unknown as Message;
+			const events = await withDeadline(
+				collectEvents(
+					makeStreamAgy(runtime)(
+						MODEL,
+						ctx([
+							system,
+							{ role: "user", content: "[SCENARIO:BLOCKED_ORCHESTRATION_ADVERTISED]", timestamp: Date.now() },
+						]),
+						{ sessionId: "sess-blocked-advertised" },
+					),
+				),
+				10_000,
+				"advertised orchestration tool",
+			);
+			const done = events.find((event) => event.type === "done");
+			assert.ok(done && done.type === "done");
+			assert.equal(done.reason, "toolUse");
+			const call = done.message.content.find((block) => block.type === "toolCall");
+			assert.ok(call && call.type === "toolCall");
+			assert.equal(call.name, "swarm");
+			assert.deepEqual(call.arguments, { Prompt: "run" });
+			const log = await eventLogEntries(home);
+			assert.equal(log.some((entry) => entry.event === "blocked_scenario_ran"), false);
+		},
+		{ pool: { buildArgs: () => [FAKE_ACP], env: { ...process.env, FAKE_ACP_EVENT_LOG: "events.log" } } },
+	);
+});
+
 test("ACP parallel tools: native calls of one reply all reach Pi once, and the refused turn ends by itself", async () => {
 	const turn = async (runtime: AgyRuntime, mode: string) => {
 		const message = { role: "user" as const, content: `[SCENARIO:NATIVE_BATCH_${mode}]`, timestamp: Date.now() };
