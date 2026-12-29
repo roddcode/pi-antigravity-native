@@ -4,7 +4,7 @@
 
 <h1 align="center">Pi Antigravity Native</h1>
 
-<p align="center"><b>Gemini, Claude y Nano Banana en Pi y Gentle Shell, con tu sesión de Google Antigravity.</b></p>
+<p align="center"><b>Usa tu suscripción de Google Antigravity en Pi y Gentle Shell: Gemini, Claude y Nano Banana, sin clave API.</b></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@roddcode/pi-antigravity-native"><img src="https://img.shields.io/npm/v/@roddcode/pi-antigravity-native?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="npm version"></a>
@@ -24,8 +24,8 @@
 
 Pi Antigravity Native es una extensión para el agente de código [Pi](https://pi.dev) y para
 [Gentle Shell](https://github.com/Gentleman-Programming/gentle-shell). Los conecta con `agy`, la CLI oficial de
-Antigravity de Google, para que trabajes con los modelos de tu plan sin una clave API. Tus herramientas,
-aprobaciones e historial se quedan donde están.
+Antigravity de Google, para que trabajes con los modelos de tu plan Google AI Pro, Ultra o gratuito. Inicias sesión
+con la propia CLI de Google, y tus herramientas, aprobaciones e historial se quedan donde están.
 
 <img src="https://raw.githubusercontent.com/roddcode/pi-antigravity-native/main/assets/demo.webp" width="1200" alt="Sesión de Gentle Shell: Claude dirige la conversación y llama a generate_image, Nano Banana 3 pinta un escritorio nocturno con un pi brillante, una galera, una rosa y un mate, y Claude convierte la imagen en un tema animado con pétalos que caen">
 
@@ -35,8 +35,9 @@ imagen cuando Claude se la pide. Sesión real, con las esperas recortadas y la i
 
 ## Instalación
 
-Primero, [instala la CLI de Antigravity de Google](https://antigravity.google/docs/getting-started/?tab=cli) (en
-inglés) e inicia sesión:
+Para usar tu suscripción de Antigravity en Gentle Shell o Pi, primero
+[instala la CLI de Antigravity de Google](https://antigravity.google/docs/getting-started/?tab=cli) (en inglés) e
+inicia sesión:
 
 ```sh
 agy login
@@ -183,9 +184,19 @@ qué falta.
 
 ## Preguntas frecuentes
 
-- **¿Usa mi plan de Antigravity?** Sí. Los modelos, las búsquedas y las imágenes gastan la cuota de la
-  cuenta con la que iniciaste sesión. Las sesiones usan el agente predeterminado de `agy` y cuestan lo
-  mismo que una sesión normal de la CLI.
+- **¿Qué planes de Antigravity sirven?** Cualquiera que te permita iniciar sesión en `agy`; verás los modelos que
+  Google le da a esa cuenta. Hoy el plan gratuito incluye Gemini Helium y Hydrogen, y los planes pagos Google AI Pro y
+  Ultra suman Gemini Neon, Gemini Carbon y Claude. La lista vigente está en
+  [la página de planes de Google](https://antigravity.google/docs/plans/) (en inglés).
+- **¿Gasta la cuota de mi suscripción?** Sí. Los modelos, las búsquedas y las imágenes gastan la cuota de la
+  cuenta con la que iniciaste sesión.
+- **¿Gasta más cuota que usar `agy` directamente?** Puede pasar, en especial en charlas cortas: una conversación nueva
+  lleva las instrucciones y herramientas de Pi además de las propias de `agy`. Los turnos siguientes continúan la misma
+  sesión de `agy`, así que ese texto puede salir de la caché. En la tarea de cuatro turnos con Gemini de más arriba,
+  entre el 93 % y el 94 % del prompt salió de la caché desde el segundo turno. Aún no hay una comparación amplia
+  con la CLI sola.
+- **¿Tiene su propio inicio de sesión de Google?** No. Inicias sesión a través de `agy`, que conserva la sesión. La
+  extensión no extrae sus tokens ni llama por su cuenta a los servidores de Antigravity.
 - **¿Necesito una clave API de Gemini?** No. Puedes configurar una por cuenta si prefieres pagar por API.
 - **¿Puedo usar varias cuentas de Google?** Sí. Cada una es un proveedor propio con su propia cuota. La
   extensión nunca cambia de cuenta por ti.

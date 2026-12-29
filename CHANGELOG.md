@@ -10,6 +10,9 @@ User-facing changes to `@roddcode/pi-antigravity-native`.
 - **Failed tool-call turns and error images in transcript replay:** `src/transcript.ts` drops failed (`error` or `aborted`) assistant turns that emitted tool calls together with their stale tool results (preserving partial prose from aborted turns without tool calls and `closeOpenCalls` behavior) and flattens images inside `isError: true` tool results to `[image omitted]`.
 - **Multi-part replay hardening:** each sequential `runReplayPart` turn in `src/stream.ts` now appends an explicit closing ACK/no-tools footer after the attached history block, cancels immediately on any stray native `tool_call` or `PERMISSION_DENIED_UPDATE`, and fails closed with a retryable error before the live user prompt is sent.
 
+### Documentation
+- Both READMEs now say which Antigravity plans work, how the extension affects quota compared with `agy` alone, and who handles the Google sign-in.
+
 ### Tests
 - Added adversarial JSON-RPC framing and validation tests in `tests/frame-guard.test.ts` and deterministic competitor regression tests in `tests/competitor-regressions.test.ts` covering `Rahul #197`, `Ackneal #55`, `Ackneal #57`, `Zac #183`, and `Zac #179`.
 
