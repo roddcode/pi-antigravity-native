@@ -395,6 +395,62 @@ test("connection guard: malformed stdout frames do not crash AcpProcess and late
 	}
 });
 
+test("inbound validation: oversized malformed error payload is truncated in the rejection message", async () => {
+	const written: string[] = [];
+	const rpc = new JsonRpcSession({ send: (frame) => written.push(frame) });
+
+	const pending = rpc.request("session/prompt", { prompt: "hi" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	const hugeArray = ["x".repeat(100_000)];
+	rpc.feed(`${JSON.stringify({ jsonrpc: "2.0", id, error: hugeArray })}\n`);
+
+	await assert.rejects(pending, (err: unknown) => {
+		assert.ok(err instanceof JsonRpcResponseError);
+		assert.equal(err.code, -32603);
+		assert.ok(err.message.length <= 600, `expected bounded error message, got ${err.message.length} chars`);
+		assert.match(err.message, /\.\.\.$/);
+		return true;
+	});
+});
+
+test("inbound framing: a throwing notification handler does not drop later frames in the same chunk", async () => {
+	const written: string[] = [];
+	const handlerErrors: unknown[] = [];
+	const rpc = new JsonRpcSession({
+		send: (frame) => written.push(frame),
+		onNotification: () => {
+			throw new Error("boom in notification");
+		},
+		onHandlerError: (err) => handlerErrors.push(err),
+	});
+
+	const pending = rpc.request("session/new", { cwd: "/tmp" }, 5_000);
+	const id = (JSON.parse(written[0]!) as { id: number }).id;
+	const notif = JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1" } });
+	const reply = JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "s1" } });
+	rpc.feed(`${notif}\n${reply}\n`);
+
+	assert.deepEqual(await pending, { sessionId: "s1" });
+	assert.equal(handlerErrors.length, 1);
+	assert.match(String(handlerErrors[0]), /boom in notification/);
+});
+
+test("inbound cap: a split surrogate pair one byte over the cap overflows with the joined byte count", () => {
+	const overflow: string[] = [];
+	const rpc = new JsonRpcSession({ send: () => {}, onOverflow: (detail) => overflow.push(detail) });
+	const prefix = `{"jsonrpc":"2.0","result":{"d":"`;
+	const suffix = `"}}`;
+	const budget = MAX_FRAME_BYTES + 1 - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
+	const emojis = Math.floor(budget / 4);
+	const data = "😀".repeat(emojis) + "x".repeat(budget - emojis * 4);
+	const frame = prefix + data + suffix;
+	const cut = prefix.length + 1;
+	rpc.feed(frame.slice(0, cut));
+	assert.deepEqual(overflow, []);
+	rpc.feed(`${frame.slice(cut)}\n`);
+	assert.deepEqual(overflow, [`${MAX_FRAME_BYTES + 1} bytes in frame (cap ${MAX_FRAME_BYTES})`]);
+});
+
 test("connection guard: an unexpected exception from feed is caught and stdout handling continues", async () => {
 	const originalFeed = JsonRpcSession.prototype.feed;
 	let feedCalls = 0;
@@ -403,18 +459,44 @@ test("connection guard: an unexpected exception from feed is caught and stdout h
 		if (feedCalls === 1) throw new Error("unexpected feed failure");
 		return originalFeed.call(this, chunk);
 	};
-	const script = fakeAcpScript(
-		`process.stdout.write("noise-frame\\n");\n      ${validInitializeResponse(25)}`,
-	);
+	const script = `
+process.stdin.setEncoding("utf8");
+let buf = "";
+let seen = 0;
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      seen += 1;
+      if (seen === 1) process.stdout.write("noise-frame\\n");
+      else process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
 	let proc: AcpProcess | undefined;
 	try {
 		proc = AcpProcess.start({
 			command: process.execPath,
 			args: ["-e", script],
 			cwd: process.cwd(),
-			controlTimeoutMs: 5_000,
+			controlTimeoutMs: 10_000,
 			env: process.env,
 		});
+		// Trigger the first stdout chunk deterministically and wait for the caught error before sending the real call.
+		const first = proc.initialize();
+		first.catch(() => undefined);
+		const deadline = Date.now() + 10_000;
+		while (!proc.lastError?.includes("unexpected feed failure")) {
+			if (Date.now() > deadline) throw new Error("timed out waiting for caught feed error");
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
 		const result = await proc.initialize();
 		assert.equal(result.protocolVersion, 1);
 		assert.match(proc.lastError ?? "", /unexpected feed failure/);

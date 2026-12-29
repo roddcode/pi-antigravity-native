@@ -130,6 +130,9 @@ export class AcpProcess {
 			onParseError: (line) => {
 				this.#lastError = `unparseable ACP line: ${line}`;
 			},
+			onHandlerError: (error) => {
+				this.#lastError = `stdout processing failed: ${error instanceof Error ? error.message : String(error)}`;
+			},
 			onOverflow: (detail) => {
 				this.#lastError = detail;
 				void this.dispose();

@@ -181,6 +181,13 @@ function nativeToolName(update: AcpUpdate): string {
 	return raw.replace(/^(?:functions|default_api|tools)\./, "");
 }
 
+function safeReplayToolLabel(name: string): string {
+	// eslint-disable-next-line no-control-regex
+	const clean = name.replace(/[\u0000-\u001f\u007f"\\]/g, " ").replace(/\s+/g, " ").trim();
+	if (!clean) return "unknown";
+	return clean.length <= 64 ? clean : `${clean.slice(0, 64)}...`;
+}
+
 type OpenKind = "text" | "thinking";
 
 /** Turns agent text/thought chunks into pi content blocks and stream events. */
@@ -1242,7 +1249,7 @@ async function runTurn(
 				stopBackendTimer();
 				if (replay) {
 					if (!cancelReason) {
-						replayViolation ??= `native tool "${nativeToolName(update) || "unknown"}"`;
+						replayViolation ??= `native tool "${safeReplayToolLabel(nativeToolName(update))}"`;
 						requestCancel("replay");
 					}
 					break;

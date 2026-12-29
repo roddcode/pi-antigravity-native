@@ -249,13 +249,19 @@ rl.on("line", (line) => {
     if (isReplay && mode === "replay-tool") {
       entry.onCancel = () => ({ stopReason: "cancelled", usage });
       sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_replay_tool", name: "read_file", status: "in_progress", rawInput: { Path: "README.md" } });
-      fallbackAck(200);
+      fallbackAck(2000);
+      return;
+    }
+    if (isReplay && mode === "replay-tool-long") {
+      entry.onCancel = () => ({ stopReason: "cancelled", usage });
+      sendUpdate(sid, { sessionUpdate: "tool_call", toolCallId: "call_replay_tool_long", name: "bad" + String.fromCharCode(10, 34) + "z".repeat(200), status: "in_progress" });
+      fallbackAck(2000);
       return;
     }
     if (isReplay && mode === "replay-permission") {
       entry.onCancel = () => ({ stopReason: "cancelled", usage });
       void requestPermission(sid, { toolCallId: "call_replay_permission", name: "read_file", title: "README.md" });
-      fallbackAck(200);
+      fallbackAck(2000);
       return;
     }
     if (mode === "fixture" && latest.includes("SEARCH_TOOL_NOW")) {
@@ -391,6 +397,7 @@ test("S3b: each replay part sandwiches its payload with a closing ACK/no-tools f
 
 for (const scenario of [
 	{ mode: "replay-tool", name: "native tool_call", pattern: /backend unavailable:.*native tool.*read_file.*retry/i },
+	{ mode: "replay-tool-long", name: "oversized native tool_call", pattern: /backend unavailable:.*native tool "bad z{60}\.\.\.".*retry/i },
 	{ mode: "replay-permission", name: "PERMISSION_DENIED_UPDATE", pattern: /backend unavailable:.*confirmation.*retry/i },
 ] as const) {
 	test(`S3b: a stray ${scenario.name} during replay cancels immediately and fails closed before the live prompt`, async () => {

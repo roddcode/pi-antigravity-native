@@ -43,6 +43,8 @@ export interface JsonRpcSessionOptions {
 	onNotification?: (method: string, params: unknown) => void;
 	/** Unparseable line (logged, never fatal). */
 	onParseError?: (line: string) => void;
+	/** Synchronous handler throw while dispatching a parsed frame; the loop keeps processing later frames. */
+	onHandlerError?: (error: unknown) => void;
 	/** Frame-cap breach: the peer flooded stdout with no newline. The session
 	 *  aborts itself; the transport must kill the process. */
 	onOverflow?: (detail: string) => void;
@@ -78,6 +80,12 @@ function isValidErrorShape(value: unknown): value is JsonRpcErrorShape {
 	);
 }
 
+const MAX_NORMALIZED_ERROR_CHARS = 512;
+
+function truncateErrorText(text: string): string {
+	return text.length <= MAX_NORMALIZED_ERROR_CHARS ? text : `${text.slice(0, MAX_NORMALIZED_ERROR_CHARS)}...`;
+}
+
 function normalizeJsonRpcError(raw: unknown): JsonRpcErrorShape {
 	if (isPlainObject(raw)) {
 		const code = typeof raw.code === "number" && Number.isFinite(raw.code) ? raw.code : -32603;
@@ -86,13 +94,13 @@ function normalizeJsonRpcError(raw: unknown): JsonRpcErrorShape {
 				? raw.message
 				: raw.message === undefined
 					? "malformed JSON-RPC error"
-					: String(raw.message);
+					: truncateErrorText(String(raw.message));
 		const normalized: JsonRpcErrorShape = { code, message };
 		if ("data" in raw) normalized.data = raw.data;
 		return normalized;
 	}
-	if (typeof raw === "string") return { code: -32603, message: raw };
-	return { code: -32603, message: `malformed JSON-RPC error: ${JSON.stringify(raw) ?? String(raw)}` };
+	if (typeof raw === "string") return { code: -32603, message: truncateErrorText(raw) };
+	return { code: -32603, message: `malformed JSON-RPC error: ${truncateErrorText(JSON.stringify(raw) ?? String(raw))}` };
 }
 
 export class JsonRpcSession {
@@ -142,7 +150,11 @@ export class JsonRpcSession {
 				line = this.#lineParts.join("");
 			}
 			this.#resetLine();
-			this.#processLine(line);
+			try {
+				this.#processLine(line);
+			} catch (error) {
+				this.#opts.onHandlerError?.(error);
+			}
 			if (this.#overflowed) return;
 			pos = newline + 1;
 		}
